@@ -995,15 +995,18 @@ change of its own.
 
 ## Continuous integration
 
-Gradle runs in the workflows through `.github/scripts/gradle.sh`, the same script in TypeFace
-Droplet, Replay Integrity and FirstAlert, which runs it again (up to three times, a minute and
-then two apart) when it failed only because a dependency repository could not be reached.
+The workflows are callers of the shared workflows of
+[nercone-dev/workflows](https://github.com/nercone-dev/workflows), like those of the other
+applications of nercone-labs. `test.yml` runs on every push to `main` and every pull request:
+`cargo fmt`, `cargo clippy` with warnings denied and `cargo test` over the workspace, and the
+Android build and unit tests (`:app:testDebugUnitTest :app:assembleRelease`). `release.yml` runs
+for a tag `vMAJOR.MINOR.PATCH` that is pushed or a GitHub release that is published: it runs
+`test.yml`, writes the version into `Cargo.toml` and `app/build.gradle.kts` (`versionCode` is
+`MAJOR * 10000 + MINOR * 100 + PATCH`), builds the release APK, signs it and attaches it with
+`SHA256SUMS` to the release. The signing key comes from the secrets `ANDROID_KEYSTORE_BASE64`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Without
+the keystore the release fails rather than publish an unsigned APK.
 
-The first release of FirstAlert, which shares these workflows, failed this way: its release job
-started with an empty Gradle home and could not resolve the Kotlin Compose plugin, which the two
-test jobs of the same run, also with empty Gradle homes, had resolved minutes before from the
-same commit. Gradle reports an unreachable repository and a missing artifact with the same
-message, so the script cannot tell them apart: a dependency that is really missing fails after
-the last attempt, a few minutes later than it would otherwise. A build or test failure is never
-retried. *Set aside:* raising Gradle's own network retries, which do not cover a failure that
-ends as "not found", and retrying every failure, which would run failing tests three times.
+Gradle runs through the shared action `actions/gradle`, which runs it again (up to three times)
+when it failed only because a dependency repository could not be reached; why, and what was set
+aside, is in nercone-dev/workflows' `.docs/design.md`.

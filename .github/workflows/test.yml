@@ -1,61 +1,30 @@
 name: Test
 
+# The Rust workspace and the Android application, through
+# nercone-dev/workflows. Runs on pushes to main and on pull requests, and is
+# called from release.yml.
+
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
   workflow_call:
-    inputs:
-      ref:
-        description: The commit to test. Empty means the commit that triggered the caller.
-        type: string
-        required: false
-        default: ""
-
-concurrency:
-  group: test-${{ github.ref }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
 
-env:
-  CARGO_TERM_COLOR: always
-  NDK_VERSION: 30.0.16248370
+# github.workflow is the caller's name when this runs from workflow_call;
+# "-test-" keeps this group apart from the caller's.
+concurrency:
+  group: ${{ github.workflow }}-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  rust:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref }}
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
-
-  android:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref }}
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 21
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
-      - uses: Swatinem/rust-cache@v2
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools ndk;${{ env.NDK_VERSION }}
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Build and test the application
-        run: .github/scripts/gradle.sh :app:testDebugUnitTest :app:assembleRelease --stacktrace
+  test:
+    name: Test
+    uses: nercone-dev/workflows/.github/workflows/test.yml@main
+    with:
+      test-rust: true
+      test-android: true
+      android-ndk: 30.0.16248370
