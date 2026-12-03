@@ -998,14 +998,29 @@ change of its own.
 The workflows are callers of the shared workflows of
 [nercone-dev/workflows](https://github.com/nercone-dev/workflows), like those of the other
 applications of nercone-labs. `test.yml` runs on every push to `main` and every pull request:
-`cargo fmt`, `cargo clippy` with warnings denied and `cargo test` over the workspace, and the
-Android build and unit tests (`:app:testDebugUnitTest :app:assembleRelease`). `release.yml` runs
+`cargo fmt`, `cargo clippy` with warnings denied and `cargo test` over the workspace, the
+Android build and unit tests (`:app:testDebugUnitTest :app:assembleRelease`), cargo-deny
+(RustSec advisories, licenses, wildcard requirements and sources, as `deny.toml` sets them) and
+OSV-Scanner over `Cargo.lock` and `gradle/verification-metadata.xml`. The crates are built into the application and never
+published, so they say `publish = false`; cargo-deny then needs no license of their own and lets
+the path dependencies between them leave out the version. `release.yml` runs
 for a tag `vMAJOR.MINOR.PATCH` that is pushed or a GitHub release that is published: it runs
 `test.yml`, writes the version into `Cargo.toml` and `app/build.gradle.kts` (`versionCode` is
 `MAJOR * 10000 + MINOR * 100 + PATCH`), builds the release APK, signs it and attaches it with
 `SHA256SUMS` to the release. The signing key comes from the secrets `ANDROID_KEYSTORE_BASE64`,
 `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Without
 the keystore the release fails rather than publish an unsigned APK.
+
+The Android Gradle Plugin (9.5.3, the latest stable release) asks for versions of Bouncy Castle,
+Guava, jdom2, Commons Lang, HttpClient and jose4j with known vulnerabilities, which OSV-Scanner
+reports from the verification metadata. `settings.gradle.kts` raises each to the latest release of
+its major version, on the build scripts' classpaths (where the plugins run) and in every
+configuration of every project (lint runs from `androidLintTool`, and every release build runs
+lint), rather than waiting for a release of the plugin. A version is only raised, never lowered,
+so an entry does nothing once the plugin asks for that version or a later one, and can then go.
+Constraints were set aside because they cannot reach the configurations the plugin creates for its
+own tools. `build.gradle.kts` also names the Kotlin Gradle plugin's version first, so that Gradle
+does not fetch, and the metadata does not record, the older one the Android plugin asks for.
 
 Gradle runs through the shared action `actions/gradle`, which runs it again (up to three times)
 when it failed only because a dependency repository could not be reached; why, and what was set

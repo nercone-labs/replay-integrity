@@ -26,5 +26,7 @@ jobs:
     uses: nercone-dev/workflows/.github/workflows/test.yml@main
     with:
       test-rust: true
+      test-deny: true
+      test-osv: true
       test-android: true
       android-ndk: 30.0.16248370

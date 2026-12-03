@@ -7,6 +7,7 @@ version = "2.0.1"
 edition = "2024"
 authors = ["Nercone <nercone@nercone.dev>"]
 repository = "https://github.com/nercone-labs/replay-integrity"
+publish = false
 
 [workspace.dependencies]
 der = { path = "crates/der" }
