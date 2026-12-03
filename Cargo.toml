@@ -15,7 +15,7 @@ attestation = { path = "crates/attestation" }
 keybox = { path = "crates/keybox" }
 prop = { path = "crates/prop" }
 android = { path = "crates/android" }
-base64 = { version = "0.22", default-features = false, features = ["std"] }
+base64 = { version = "0.23", default-features = false, features = ["std"] }
 quick-xml = "0.42"
 rustix = { version = "1.1", default-features = false, features = ["std", "fs", "process", "thread"] }
 serde = { version = "1", features = ["derive"] }
