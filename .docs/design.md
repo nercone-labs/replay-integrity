@@ -1000,8 +1000,9 @@ The workflows are callers of the shared workflows of
 applications of nercone-labs. `test.yml` runs on every push to `main` and every pull request:
 `cargo fmt`, `cargo clippy` with warnings denied and `cargo test` over the workspace, the
 Android build and unit tests (`:app:testDebugUnitTest :app:assembleRelease`), cargo-deny
-(RustSec advisories, licenses, wildcard requirements and sources, as `deny.toml` sets them) and
-OSV-Scanner over `Cargo.lock` and `gradle/verification-metadata.xml`. The crates are built into the application and never
+(RustSec advisories, licenses, wildcard requirements and sources, as `deny.toml` sets them),
+OSV-Scanner over `Cargo.lock` and `gradle/verification-metadata.xml` and CodeQL (`test-codeql`, with the tests left out:
+GitHub's default setup cannot exclude paths). The crates are built into the application and never
 published, so they say `publish = false`; cargo-deny then needs no license of their own and lets
 the path dependencies between them leave out the version. `release.yml` runs
 for a tag `vMAJOR.MINOR.PATCH` that is pushed or a GitHub release that is published: it runs

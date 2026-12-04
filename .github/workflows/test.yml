@@ -23,8 +23,18 @@ concurrency:
 jobs:
   test:
     name: Test
+    # security-events: write is for test-codeql, which uploads to code scanning.
+    permissions:
+      contents: read
+      security-events: write
     uses: nercone-dev/workflows/.github/workflows/test.yml@main
     with:
+      # Instead of GitHub's default setup, which cannot leave out tests.
+      test-codeql: true
+      codeql-languages: actions,java-kotlin,rust
+      codeql-paths-ignore: |
+        **/tests
+        app/src/test
       test-rust: true
       test-deny: true
       test-osv: true
