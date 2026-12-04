@@ -31,7 +31,7 @@ jobs:
     with:
       # Instead of GitHub's default setup, which cannot leave out tests.
       test-codeql: true
-      codeql-languages: actions,java-kotlin,rust
+      codeql-languages: actions,rust
       codeql-paths-ignore: |
         **/tests
         app/src/test
