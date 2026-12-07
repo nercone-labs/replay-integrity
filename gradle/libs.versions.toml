@@ -1,8 +1,8 @@
 [versions]
 agp = "9.5.3"
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 # Compose 1.12. The next BOM (2026.11.01, Compose 1.13) needs compileSdk 37.1.
-compose-bom = "2026.09.00"
+compose-bom = "2026.12.00"
 # Material 3 Expressive components (ButtonGroup, LoadingIndicator, SegmentedListItem, ...) are
 # newer than this BOM; 1.5.0 is their first stable release, and needs Compose 1.12.
 material3 = "1.5.0"
