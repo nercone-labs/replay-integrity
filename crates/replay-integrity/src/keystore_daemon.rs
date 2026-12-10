@@ -44,26 +44,34 @@ impl KeystoreDaemon {
         KeystoreDaemon { module: layout.modules().join(crate::Component::Keystore.module_id()) }
     }
 
-    pub fn state(&self) -> DaemonState {
-        let processes = ProcessTable::list().unwrap_or_default();
+    /// The processes of the daemon. A process table that cannot be listed is an error, not an
+    /// empty table: an empty one would say the daemon is not running when it may be.
+    pub fn state(&self) -> Result<DaemonState, ReplayError> {
+        let processes = ProcessTable::list().map_err(|error| ReplayError::io("list the processes", error))?;
         let supervisor = self.module.join(KeystoreDaemon::SUPERVISOR);
         let daemons = processes.iter().filter(|process| process.name == KeystoreDaemon::PROCESS_NAME).map(|process| process.pid).collect();
         let supervisors =
             processes.iter().filter(|process| ProcessInfo::executable(process.pid).is_some_and(|path| path == supervisor)).map(|process| process.pid).collect();
-        DaemonState { daemons, supervisors }
+        Ok(DaemonState { daemons, supervisors })
     }
 
     /// Ends the daemon and waits until it runs again, so that it reloads its configuration and
     /// its persisted keys. Without a supervisor, one is started the way `service.sh` does.
     pub fn restart(&self, log: &mut Log) -> Result<DaemonState, ReplayError> {
-        let before = self.state();
+        let before = self.state()?;
         if before.supervisors.is_empty() {
             log.warning("the supervisor of TEESimulator-RS is not running; starting it");
         }
         for pid in &before.daemons {
             let process = ProcessInfo { pid: *pid, name: KeystoreDaemon::PROCESS_NAME.to_string() };
             if process.is_alive() {
-                process.kill().map_err(|error| ReplayError::io(format!("end the TEESimulator daemon {pid}"), error))?;
+                match process.kill() {
+                    Ok(()) => {}
+                    // It ended between the check and the signal, as in `PackageWatcher::stop`;
+                    // it is ended either way, and the wait below tells when it runs again.
+                    Err(error) if error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) => {}
+                    Err(error) => return Err(ReplayError::io(format!("end the TEESimulator daemon {pid}"), error)),
+                }
             }
         }
         if before.supervisors.is_empty() {
@@ -71,7 +79,7 @@ impl KeystoreDaemon {
         }
         let started = Instant::now();
         loop {
-            let state = self.state();
+            let state = self.state()?;
             if state.daemons.iter().any(|pid| !before.daemons.contains(pid)) {
                 log.info(format!("the TEESimulator daemon runs again as {:?}", state.daemons));
                 return Ok(state);

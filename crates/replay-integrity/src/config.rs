@@ -16,8 +16,6 @@ impl KeystoreConfig {
     pub const SECURITY_PATCH: &'static str = "security_patch.txt";
     /// The file PlayIntegrityFork reads for the spoofed build (its `custom.pif.prop`).
     pub const CUSTOM_PIF: &'static str = "custom.pif.prop";
-    /// The file this engine keeps the installed fingerprint in, inside its own store.
-    pub const FINGERPRINT: &'static str = "fingerprint.prop";
     pub const KEYBOX_MODE: u32 = 0o600;
     pub const CONFIG_MODE: u32 = 0o644;
 
@@ -35,15 +33,6 @@ impl KeystoreConfig {
 
     pub fn security_patch(&self) -> PathBuf {
         self.layout.tricky_store().join(KeystoreConfig::SECURITY_PATCH)
-    }
-
-    /// The directory this engine keeps the installed fingerprint in: its own store.
-    pub fn fingerprint_directory(&self) -> PathBuf {
-        self.layout.store()
-    }
-
-    pub fn fingerprint_path(&self) -> PathBuf {
-        self.fingerprint_directory().join(KeystoreConfig::FINGERPRINT)
     }
 
     /// The `custom.pif.prop` of the installed PlayIntegrityFork module, where its zygisk reads

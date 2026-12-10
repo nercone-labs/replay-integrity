@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Files, Layout, Log, ReplayError, Settings};
 
-/// A file the engine installed: what it was, where it came from and when.
+/// A file the engine installed: what it was, where it came from and when. The record describes
+/// the file as installed: an install of the bytes that are already there keeps the record of the
+/// install that put them there, so the source and the time name the install that produced the
+/// file, not a later run over the same bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledFile {
@@ -46,6 +49,8 @@ impl Store {
     pub const SETTINGS: &'static str = "settings.json";
     /// The certificate status list `apply` was given last (`Store::status_list`).
     pub const STATUS_LIST: &'static str = "status.json";
+    /// The file the engine keeps the installed fingerprint in (`Store::fingerprint`).
+    pub const FINGERPRINT: &'static str = "fingerprint.prop";
     pub const EXECUTABLE: &'static str = "replay-integrity";
     /// The names earlier versions gave the copy of the engine, removed once the boot hook runs
     /// the copy named `EXECUTABLE`.
@@ -145,6 +150,14 @@ impl Store {
 
     pub fn previous_keybox(&self) -> PathBuf {
         self.directory.join(Store::PREVIOUS_KEYBOX)
+    }
+
+    /// The installed fingerprint (`Store::FINGERPRINT`): the engine's own record of what
+    /// `Engine::install_fingerprint` wrote, which `apply` re-applies as the spoof flags and the
+    /// security patch. PlayIntegrityFork reads the `custom.pif.prop` the engine writes for it in
+    /// the module directory, not this file.
+    pub fn fingerprint(&self) -> PathBuf {
+        self.directory.join(Store::FINGERPRINT)
     }
 
     /// The copy of the certificate status list that `apply` was given last, as JSON, for the

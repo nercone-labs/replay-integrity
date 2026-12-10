@@ -47,12 +47,11 @@ impl DeviceKeystore {
     /// caller must be root unless `uid` and `gid` are its own. The client reads the alias as
     /// ASCII (`GetSwitchValueASCII`) and takes any other alias as an empty one.
     pub fn delete(&self, uid: u32, gid: u32, alias: &str) -> Result<KeyDeletion, CommandError> {
-        let client = self.client.to_string_lossy();
         let name = format!("--name={alias}");
         let arguments = ["delete", name.as_str()];
-        let output = SystemCommand::output_as(uid, gid, &client, &arguments)?;
+        let output = SystemCommand::output_as(uid, gid, &self.client, &arguments)?;
         KeyDeletion::from_output(&output).ok_or_else(|| CommandError::Failed {
-            command: format!("{client} {}", arguments.join(" ")),
+            command: format!("{} {}", self.client.display(), arguments.join(" ")),
             status: output.status,
             output: format!("{}{}", output.stdout, output.stderr),
         })

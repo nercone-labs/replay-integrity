@@ -36,24 +36,25 @@ pub struct LogLine {
 /// The engine log: lines are kept for the command's report and appended to a file,
 /// which is rotated to `<file>.old` when it exceeds `Log::MAX_FILE_SIZE`. The size is checked
 /// before every line, so that a command that runs for a long time cannot grow the file without
-/// bound.
+/// bound; a move that fails is warned about once and tried again before the next line.
 pub struct Log {
     file: Option<PathBuf>,
     pub lines: Vec<LogLine>,
+    /// Whether the log already warned that it cannot rotate; a warning before every line would
+    /// bury every other line.
+    rotation_warned: bool,
 }
 
 impl Log {
     pub const MAX_FILE_SIZE: u64 = 64 * 1024;
 
     pub fn new(file: Option<PathBuf>) -> Log {
-        Log { file, lines: Vec::new() }
+        Log { file, lines: Vec::new(), rotation_warned: false }
     }
 
     /// Moves the file to `<file>.old` when it exceeds `Log::MAX_FILE_SIZE`.
-    fn rotate(path: &std::path::Path) {
-        if fs::metadata(path).is_ok_and(|metadata| metadata.len() > Log::MAX_FILE_SIZE) {
-            let _ = fs::rename(path, path.with_extension("log.old"));
-        }
+    fn rotate(path: &std::path::Path) -> std::io::Result<()> {
+        if fs::metadata(path).is_ok_and(|metadata| metadata.len() > Log::MAX_FILE_SIZE) { fs::rename(path, path.with_extension("log.old")) } else { Ok(()) }
     }
 
     pub fn now() -> u64 {
@@ -62,8 +63,19 @@ impl Log {
 
     pub fn write(&mut self, level: LogLevel, message: impl Into<String>) {
         let line = LogLine { time: Log::now(), level, message: message.into() };
+        // A move that fails leaves the file over its size, and it then grows with every line;
+        // the warning says so once, because the file cannot hold them all.
+        let failed_move = match (&self.file, self.rotation_warned) {
+            (Some(path), false) => Log::rotate(path)
+                .err()
+                .map(|error| format!("the log cannot be moved to {} and grows without bound: {error}", path.with_extension("log.old").display())),
+            _ => None,
+        };
+        if let Some(warning) = failed_move {
+            self.rotation_warned = true;
+            self.write(LogLevel::Warning, warning);
+        }
         if let Some(path) = &self.file {
-            Log::rotate(path);
             // The log is diagnostic only; failing to write it must not fail the operation.
             if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
                 let _ = writeln!(file, "{} {} {}", line.time, line.level.name(), line.message);

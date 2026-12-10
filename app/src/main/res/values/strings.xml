@@ -313,6 +313,7 @@
     <string name="operation_disabling_conflicts">Disabling conflicting modules…</string>
     <string name="boot_failed">Could not repair after the boot: %1$s</string>
     <string name="refresh_failed">The scheduled refresh failed:\n%1$s</string>
+    <string name="settings_unreadable">The settings could not be read, so the defaults are in use. The stored document is kept for recovery; changing any setting stores one that reads.</string>
     <plurals name="summary_targets">
         <item quantity="one">%1$d package in target.txt.</item>
         <item quantity="other">%1$d packages in target.txt.</item>

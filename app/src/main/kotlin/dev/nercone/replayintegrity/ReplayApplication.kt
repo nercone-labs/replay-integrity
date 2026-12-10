@@ -16,5 +16,10 @@ class ReplayApplication : Application() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(Notifier.CHANNEL, getString(R.string.notification_channel), NotificationManager.IMPORTANCE_DEFAULT),
         )
+        // The settings could not be read, so the defaults are in use; the user is told until a
+        // change stores a document that reads.
+        if (replay.settings.unreadable) {
+            Notifier(this).notify(Notifier.SETTINGS, getString(R.string.app_name), getString(R.string.settings_unreadable))
+        }
     }
 }

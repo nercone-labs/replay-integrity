@@ -100,7 +100,9 @@ class Replay(val context: Context) {
      */
     suspend fun statusList(): File? = statusListLock.withLock {
         val file = withContext(Dispatchers.IO) { File(engine.directory(), STATUS_LIST) }
-        val age = withContext(Dispatchers.IO) { if (file.isFile) System.currentTimeMillis() - file.lastModified() else Long.MAX_VALUE }
+        // A copy whose mtime lies in the future — the clock stepped back after the download — is
+        // fresh, not absent: a negative age would make a minutes-old copy count as none.
+        val age = withContext(Dispatchers.IO) { if (file.isFile) (System.currentTimeMillis() - file.lastModified()).coerceAtLeast(0) else Long.MAX_VALUE }
         if (age in 0 until STATUS_LIST_MAX_AGE_MILLIS) return@withLock file
         try {
             // A response that is not a status list (an error page served with success) must not
@@ -120,7 +122,10 @@ class Replay(val context: Context) {
      */
     suspend fun cachedStatusList(): File? = statusListLock.withLock {
         withContext(Dispatchers.IO) {
-            File(engine.directory(), STATUS_LIST).takeIf { it.isFile && System.currentTimeMillis() - it.lastModified() in 0 until STATUS_LIST_STALE_MILLIS }
+            val file = File(engine.directory(), STATUS_LIST)
+            // As in `statusList`: a copy whose mtime lies in the future is fresh, not absent.
+            val age = if (file.isFile) (System.currentTimeMillis() - file.lastModified()).coerceAtLeast(0) else Long.MAX_VALUE
+            file.takeIf { age in 0 until STATUS_LIST_STALE_MILLIS }
         }
     }
 
@@ -352,13 +357,21 @@ class Replay(val context: Context) {
             is Candidate.Keybox -> engine.installKeybox(privilege, candidate.file, source, status, KeyboxPolicy.Replace, lenient = false)
             is Candidate.Fingerprint -> engine.installFingerprint(privilege, candidate.file, source, values.engine())
         }
+        // The file is installed, so the next refresh must not replace it with a downloaded one,
+        // even if the apply below fails. `applied` says the configuration has been applied, so it
+        // is set only after the apply, as a refresh and a repair do: a failed apply must not turn
+        // off the restart that activates the file.
         settings.update {
             when (candidate) {
-                is Candidate.Keybox -> it.copy(autoKeybox = false, applied = true)
-                is Candidate.Fingerprint -> it.copy(autoFingerprint = false, applied = true)
+                is Candidate.Keybox -> it.copy(autoKeybox = false)
+                is Candidate.Fingerprint -> it.copy(autoFingerprint = false)
             }
         }
-        val applied = engine.apply(privilege, values.engine(), values.restartOnChange && installed.value.changed, status)
+        // As in a refresh: the first apply restarts even when nothing changed, so that the file
+        // takes effect at once.
+        val restart = values.restartOnChange && (installed.value.changed || !values.applied)
+        val applied = engine.apply(privilege, values.engine(), restart, status)
+        settings.update { it.copy(applied = true) }
         return Repaired(applied.value, applied.value.daemonRestarted, installed.log + applied.log)
     }
 

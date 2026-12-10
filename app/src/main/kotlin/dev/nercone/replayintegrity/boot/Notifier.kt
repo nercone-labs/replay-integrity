@@ -33,5 +33,6 @@ class Notifier(val context: Context) {
         const val CHANNEL = "status"
         const val BOOT = 1
         const val REFRESH = 2
+        const val SETTINGS = 3
     }
 }

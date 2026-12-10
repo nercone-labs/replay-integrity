@@ -313,6 +313,7 @@
     <string name="operation_disabling_conflicts">競合するモジュールを無効にしています…</string>
     <string name="boot_failed">起動後の修復に失敗しました:%1$s</string>
     <string name="refresh_failed">定期更新に失敗しました:\n%1$s</string>
+    <string name="settings_unreadable">設定を読み取れなかったため、初期値を使用しています。保存されたドキュメントは復元できるよう残してあり、設定を変更すると読み取れるドキュメントが保存されます。</string>
     <plurals name="summary_targets">
         <item quantity="other">target.txt には %1$d 個のパッケージ。</item>
     </plurals>

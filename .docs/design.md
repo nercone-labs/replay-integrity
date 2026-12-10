@@ -285,7 +285,8 @@ STRONG almost surely:
   persisted keys of applications that are no longer targets. TEESimulator-RS passes their
   deletion to keystore2, which would delete the application's own key under the alias, so
   `remove_stale_key` removes the file alone unless a package of the key is in `target.txt`, as it
-  does while the module is not active.
+  does while the module is not active. A `target.txt` that cannot be read counts as no target,
+  with a warning, so the device's key under the alias is kept.
 - **When a downloaded keybox replaces the installed one** (`KeyboxPolicy::WhenNeeded`, the
   application's default): only when the installed keybox will not have a usable EC key at the end
   of a margin (48 hours by default, longer than the longest scheduled refresh), and never with a
@@ -429,7 +430,10 @@ No conforming XML parser reads a key from that document:
   time a mirror serves a worse keybox. A source that cannot be downloaded or checked is a problem
   only when no source was installed or declined.
 - **Keys whose private key does not match.** Such a key is never written, and it no longer makes
-  the whole keybox uninstallable: a keybox is installable when one key matches.
+  the whole keybox uninstallable: a keybox is installable when one key matches. A key whose
+  private key cannot be compared with its certificate — an EC private key without its public
+  point, say — counts as not matching: a keybox that cannot show its keys belong to its chains
+  never replaces a working one, however the mirror serves it.
 
 ### Alternatives that were set aside
 
@@ -586,7 +590,10 @@ packages, target scope and modes, spoof overrides, key removal, ending backgroun
 is passed with `--settings`; the engine rejects package
 names that are not package names, because they are written line by line into `target.txt`, and
 overrides of unknown flags. The app compares the settings it would apply with those the engine
-saved and shows "changes not applied yet" until they match.
+saved and shows "changes not applied yet" until they match. A document that cannot be decoded
+cannot fail the application: throwing would keep it from starting at all. The defaults are used,
+but the document is kept under a key of its own (`values.corrupt`) so that the next update does
+not overwrite it, and the user is told until a change stores one that reads.
 
 The fingerprint is kept in the store as it was downloaded, and the spoof flags are applied only
 to the `custom.pif.prop` the module reads. Earlier versions stored it with the flags, which made
@@ -598,15 +605,20 @@ too, so the app can show which flags another script (such as the module's `autop
 The sources are settings, so the user is not tied to one mirror. Only HTTPS is accepted, also
 for redirects. A keybox may be served as XML or as base64 of it (the default mirror serves
 base64); anything else is refused before it reaches the engine. The certificate status list is
-cached for an hour; when it cannot be downloaded, a copy up to a week old is used, and without one
+cached for an hour; when it cannot be downloaded, a copy up to a week old is used (a copy whose
+mtime lies in the future, because the clock stepped back, counts as fresh), and without one
 the engine reports that revocation was not checked. `apply` keeps a copy in the store for the boot
 hook (see "Safety and integrity as settings"). A failed download never stops the apply:
 the installed files stay.
 
 Restarting the keystore ends the Play processes, so a refresh restarts only when an input changed
-or on the first apply, and only when the user allows restarts at all. The repair after boot does
-not restart the Play processes the system has just started; it restarts the keystore daemon only
-when it removed stale keys that the running daemon may still hold.
+or on the first apply, and only when the user allows restarts at all. An installation of a file
+the user chose restarts the same way and records `applied` only after its apply succeeded, so a
+failed apply does not turn off the restart that activates the file. Ending the Play processes is
+best effort: a process table that cannot be listed, or a process that cannot be ended, is warned
+about and the restart goes on. The repair after boot does not restart the Play processes the system
+has just started; it restarts the keystore daemon only when it removed stale keys that the running
+daemon may still hold.
 
 ## Other users and profiles
 
@@ -720,6 +732,16 @@ and the target rules pushed the target list below the fold.
   target list and the spoof flags written, nothing restarted, `applied_at` not recorded. Such a
   keybox now gives no signers, as a missing one does, so no key is judged outdated against it.
   `status` and `apply` still warn of it.
+- **A key that can sign nothing is refused, not judged usable.** A private key was parsed only as
+  far as its public half: an RSA private key that stopped after the modulus and the exponent
+  parsed, and an EC private key whose private value was empty or zero parsed. Neither can sign
+  anything — a keystore daemon cannot even load them — yet they were judged usable, an EC one
+  enough for STRONG on its own, and a keybox of them could rank above and replace a working one
+  under no-downgrade. The parsers now read the whole encoding: the nine fields of an RSA private
+  key, a usable private value for an EC one, and a positive, non-zero modulus and exponent for
+  both. A serial must be positive for the same reason: the status list has no key for zero (a
+  leading zero is stripped, and a key that starts with 0 is refused) nor for a negative number, so
+  a revocation of such a certificate could never be seen. A well-formed key parses as before.
 - **`install-keybox` and `install-fingerprint` take the apply lock.** Only the app's own mutex kept
   them apart from `apply`; another process running the engine (the boot hook, the package
   watcher, a second copy of the app, a manual run) could have an `apply` write the old keys or the
@@ -767,13 +789,36 @@ and the target rules pushed the target list below the fold.
   holds the lock of the store must not be frozen with the application either. Running the
   operations of the screens as expedited work or in a foreground service was set aside: it keeps
   the application running, but neither stops the system from ending it.
+- **A file name reaches a program as it is.** The engine ran programs with text: the zip of a
+  module went through `to_string_lossy` on its way to the root manager, and the keystore client's
+  own path was lossy where it named the program to run, so a name that is not valid UTF-8 reached
+  the program as the replacement character and named a file that is not there. The command layer
+  of `crates/android` takes the program and the arguments as `OsStr`, the engine passes file names
+  through unconverted, and the command line takes a file argument as the operating system gives it
+  rather than refusing a name it cannot decode. Error messages still show the lossy form of a
+  command: the user must see something of what was tried.
+- **An install of the bytes that are already there keeps the record of the install that put them
+  there.** `install-keybox` and `install-fingerprint` recorded the source and the time of every
+  run, so the record of a file named the last run over it, not the install that produced it. The
+  record is kept when nothing changed, as `repair_keybox` changes only the hash of a keybox it
+  writes again; a missing record, or one of another file, is written.
+- **A keybox judged at a clock before the Unix epoch keeps only the problems a wrong clock cannot
+  explain.** `Log::now` saturates at zero for such a clock, and no certificate is valid at it, so
+  every keybox read as "not valid yet": an offered and an installed keybox ranked equal, a revoked
+  or untrusted offered keybox could replace a working one, and `WhenNeeded` never found the
+  installed one worth keeping. When the clock is before the epoch — the one wrong reading that is
+  certain, which no correctly set device gives — the validity problems are set aside
+  (`KeyboxVerdict::without_validity`), and the key match, the revocation and the root still count.
+  A clock that is merely behind is not told apart from certificates that are genuinely not valid
+  yet, and is not set aside for: an offered keybox must not be able to claim a wrong clock and
+  replace a working one. The fingerprints need no such leniency: one reads as expired only when
+  now is past its expiry, which a clock of zero never is.
 
 Not changed, but known: removing the service script by hand does not stop a running watcher until
 the package list next changes (`hook remove` and `--no-watch` do stop it), and a keystore daemon
 that does not come back within the restart timeout fails the whole `apply`, although the
 configuration was already written. `Engine::restart` ends the Play processes (and, when the settings
-say so, the background applications) also after a repair at boot; and
-`KeystoreConfig::fingerprint_directory` names the store of the engine.
+say so, the background applications) also after a repair at boot.
 
 ## Information the app does not take from the engine
 
@@ -884,10 +929,13 @@ replaces the engine copy (an update of the application), it ends the watcher tha
 copy, waits for it to release its lock, and starts the new one; without the wait, the old process
 was still listed for a moment and no new one was started. A watcher started by the application
 moves itself into the root cgroups and a session of its own, because an `su` that keeps the
-child in the application's cgroup would let the system end it with the application. A rebuild that fails is logged and the
-watcher goes on. It keeps no log lines in memory, and the log file is now rotated before every
-line rather than only when a command starts, so a long-running process cannot grow it without
-bound.
+child in the application's cgroup would let the system end it with the application. A round that
+fails — a rebuild, the watch of the package list, or the removal of the hook — is logged and the
+watcher goes on; when the watch ends, because the directory it watches was removed or moved, the
+watcher starts it again after a pause, so that the list does not stay as it is until the next
+boot. It keeps no log lines in memory, and the log file is rotated before every line rather than
+only when a command starts, so a long-running process cannot grow it without bound; a move that
+fails is warned about once, and the file then grows.
 
 Alternatives that were set aside: a manifest receiver for `ACTION_PACKAGE_ADDED` receives nothing
 since Android 8, because that broadcast is not exempt from the limits on implicit broadcasts. A

@@ -8,7 +8,7 @@ use der::Time;
 use serde::Serialize;
 use x509::Certificate;
 
-use crate::{KeyRemoval, KeyRemovalSettings, ReplayError, TargetList};
+use crate::{KeyRemoval, KeyRemovalSettings, Log, ReplayError, TargetList};
 
 /// A key that TEESimulator-RS generated for an application and keeps in `persistent_keys/`,
 /// with the certificate chain it attested the key with.
@@ -82,8 +82,10 @@ impl PersistedKey {
     }
 
     /// Every persisted key of `directory` that can be read. Files of another format are left
-    /// out: they are not keys that this reader can judge.
-    pub fn list(directory: &Path) -> Result<Vec<PersistedKey>, ReplayError> {
+    /// out: they are not keys that this reader can judge. A file that cannot be read is warned
+    /// about and left out, for the key it may hold would be missed in silence otherwise; a file
+    /// that is gone is left out without a warning.
+    pub fn list(directory: &Path, log: &mut Log) -> Result<Vec<PersistedKey>, ReplayError> {
         let entries = match fs::read_dir(directory) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -95,10 +97,14 @@ impl PersistedKey {
             if path.extension().is_none_or(|extension| extension != PersistedKey::EXTENSION) {
                 continue;
             }
-            if let Ok(bytes) = fs::read(&path)
-                && let Some(key) = PersistedKey::parse(&path, &bytes)
-            {
-                keys.push(key);
+            match fs::read(&path) {
+                Ok(bytes) => {
+                    if let Some(key) = PersistedKey::parse(&path, &bytes) {
+                        keys.push(key);
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => log.warning(format!("the persisted key {} cannot be read and is left out: {error}", path.display())),
             }
         }
         keys.sort_by(|left, right| left.path.cmp(&right.path));

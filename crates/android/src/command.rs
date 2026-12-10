@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -61,21 +62,23 @@ impl SystemCommand {
     /// The output goes to unlinked temporary files rather than pipes, so that no thread is
     /// needed to drain them: callers may change their mount namespace afterwards, which the
     /// kernel only allows in a single-threaded process.
-    pub fn output(program: &str, arguments: &[&str]) -> Result<CommandOutput, CommandError> {
+    pub fn output<P: AsRef<OsStr>, A: AsRef<OsStr>>(program: P, arguments: &[A]) -> Result<CommandOutput, CommandError> {
+        let program = program.as_ref();
         SystemCommand::output_of(Command::new(program), program, arguments)
     }
 
     /// Runs `program` like `SystemCommand::output`, as the user `uid` and the group `gid`.
     /// Only root may run a program as another user; when root does, the standard library also
     /// clears the supplementary groups, so the program has the rights of that user alone.
-    pub fn output_as(uid: u32, gid: u32, program: &str, arguments: &[&str]) -> Result<CommandOutput, CommandError> {
+    pub fn output_as<P: AsRef<OsStr>, A: AsRef<OsStr>>(uid: u32, gid: u32, program: P, arguments: &[A]) -> Result<CommandOutput, CommandError> {
+        let program = program.as_ref();
         let mut command = Command::new(program);
         command.uid(uid).gid(gid);
         SystemCommand::output_of(command, program, arguments)
     }
 
-    fn output_of(mut command: Command, program: &str, arguments: &[&str]) -> Result<CommandOutput, CommandError> {
-        let spawn = |source| CommandError::Spawn { program: program.to_string(), source };
+    fn output_of<A: AsRef<OsStr>>(mut command: Command, program: &OsStr, arguments: &[A]) -> Result<CommandOutput, CommandError> {
+        let spawn = |source| CommandError::Spawn { program: program.to_string_lossy().into_owned(), source };
         let mut stdout = SystemCommand::scratch_file().map_err(spawn)?;
         let mut stderr = SystemCommand::scratch_file().map_err(spawn)?;
         let mut child = command
@@ -108,11 +111,22 @@ impl SystemCommand {
         match status {
             Some(status) => Ok(CommandOutput { status: status.code(), stdout, stderr }),
             None => Err(CommandError::Failed {
-                command: format!("{program} {}", arguments.join(" ")),
+                command: SystemCommand::command_line(program, arguments),
                 status: None,
                 output: format!("did not finish within {} seconds", SystemCommand::TIMEOUT.as_secs()),
             }),
         }
+    }
+
+    /// The command as one line of text, for error messages. An argument that is not UTF-8
+    /// stands as its lossy form: the user must see something of what was tried.
+    fn command_line<A: AsRef<OsStr>>(program: &OsStr, arguments: &[A]) -> String {
+        let mut line = program.to_string_lossy().into_owned();
+        for argument in arguments {
+            line.push(' ');
+            line.push_str(&argument.as_ref().to_string_lossy());
+        }
+        line
     }
 
     /// A new, empty file that no longer has a name: it disappears when it is closed.
@@ -133,13 +147,13 @@ impl SystemCommand {
     }
 
     /// Runs `program` and returns its standard output, failing unless it exits with status 0.
-    pub fn run(program: &str, arguments: &[&str]) -> Result<String, CommandError> {
-        let output = SystemCommand::output(program, arguments)?;
+    pub fn run<P: AsRef<OsStr>, A: AsRef<OsStr>>(program: P, arguments: &[A]) -> Result<String, CommandError> {
+        let output = SystemCommand::output(&program, arguments)?;
         if output.success() {
             Ok(output.stdout)
         } else {
             Err(CommandError::Failed {
-                command: format!("{program} {}", arguments.join(" ")),
+                command: SystemCommand::command_line(program.as_ref(), arguments),
                 status: output.status,
                 output: format!("{}{}", output.stdout, output.stderr),
             })

@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -39,8 +40,9 @@ enum Command {
 ///
 /// `--status FILE` is a JSON copy of Google's certificate status list, which the application
 /// fetches; without it, revocation is not checked and the result says so. `--settings FILE` is
-/// the settings of the user (`Settings`); without it, the defaults are used, except by `restart`
-/// and `outdated-keys`, which use the settings `apply` saved. `--source` records where an
+/// the settings of the user (`Settings`); without it, the settings `apply` saved are used, or
+/// the defaults when none were saved, so that a command never overwrites what the user chose
+/// with defaults behind their back. `--source` records where an
 /// installed file came from. `--policy` says when `install-keybox` replaces the installed
 /// keybox (`KeyboxPolicy`): `replace` (the default, for a file the user chose), `no-downgrade`
 /// or `when-needed`, with `--expiry-margin HOURS` (default `CommandLine::DEFAULT_EXPIRY_MARGIN_HOURS`).
@@ -79,8 +81,8 @@ options: --root DIR   the base directory, an absolute path (default /)";
     fn parse() -> Result<CommandLine, lexopt::Error> {
         use lexopt::prelude::*;
         let mut parser = lexopt::Parser::from_env();
-        let mut name: Option<String> = None;
-        let mut positional: Vec<String> = Vec::new();
+        let mut name: Option<OsString> = None;
+        let mut positional: Vec<OsString> = Vec::new();
         let mut root = PathBuf::from("/");
         let mut status: Option<PathBuf> = None;
         let mut settings: Option<PathBuf> = None;
@@ -107,18 +109,18 @@ options: --root DIR   the base directory, an absolute path (default /)";
                 Long("expiry-margin") => expiry_margin = parser.value()?.parse()?,
                 Long("uid") => uid = Some(parser.value()?.parse()?),
                 Long("alias") => alias = Some(parser.value()?.string()?),
-                Value(value) if name.is_none() => name = Some(value.string()?),
-                Value(value) => positional.push(value.string()?),
+                Value(value) if name.is_none() => name = Some(value),
+                Value(value) => positional.push(value),
                 _ => return Err(argument.unexpected()),
             }
         }
-        let first = |positional: &[String]| positional.first().cloned().ok_or_else(|| lexopt::Error::from("a file argument is missing"));
+        let first = |positional: &[OsString]| positional.first().cloned().ok_or_else(|| lexopt::Error::from("a file argument is missing"));
         let required = |package: Option<String>, command: &str| package.ok_or_else(|| lexopt::Error::from(format!("{command} needs --package")));
         let command = match name.as_deref() {
-            Some("status") => Command::Status,
-            Some("inspect-keybox") => Command::InspectKeybox { file: first(&positional)?.into(), lenient },
-            Some("inspect-fingerprint") => Command::InspectFingerprint { file: first(&positional)?.into() },
-            Some("install-keybox") => {
+            Some(name) if name == "status" => Command::Status,
+            Some(name) if name == "inspect-keybox" => Command::InspectKeybox { file: first(&positional)?.into(), lenient },
+            Some(name) if name == "inspect-fingerprint" => Command::InspectFingerprint { file: first(&positional)?.into() },
+            Some(name) if name == "install-keybox" => {
                 if !(0..=i64::MAX / 3600).contains(&expiry_margin) {
                     return Err(lexopt::Error::from("--expiry-margin must be a number of hours, 0 or more"));
                 }
@@ -130,34 +132,34 @@ options: --root DIR   the base directory, an absolute path (default /)";
                 };
                 Command::InstallKeybox { file: first(&positional)?.into(), source, policy, lenient }
             }
-            Some("install-fingerprint") => Command::InstallFingerprint { file: first(&positional)?.into(), source },
-            Some("targets") => Command::Targets,
-            Some("apply") => Command::Apply { mode: if no_restart { ApplyMode::NoRestart } else { ApplyMode::Restart } },
-            Some("boot") => Command::Boot { package: required(package, "boot")? },
-            Some("watch") => Command::Watch { package: required(package, "watch")? },
-            Some("restart") => Command::Restart,
-            Some("outdated-keys") => Command::OutdatedKeys,
-            Some("remove-key") => Command::RemoveKey {
+            Some(name) if name == "install-fingerprint" => Command::InstallFingerprint { file: first(&positional)?.into(), source },
+            Some(name) if name == "targets" => Command::Targets,
+            Some(name) if name == "apply" => Command::Apply { mode: if no_restart { ApplyMode::NoRestart } else { ApplyMode::Restart } },
+            Some(name) if name == "boot" => Command::Boot { package: required(package, "boot")? },
+            Some(name) if name == "watch" => Command::Watch { package: required(package, "watch")? },
+            Some(name) if name == "restart" => Command::Restart,
+            Some(name) if name == "outdated-keys" => Command::OutdatedKeys,
+            Some(name) if name == "remove-key" => Command::RemoveKey {
                 uid: uid.ok_or_else(|| lexopt::Error::from("remove-key needs --uid"))?,
                 alias: alias.ok_or_else(|| lexopt::Error::from("remove-key needs --alias"))?,
             },
-            Some("disable-conflicts") => Command::DisableConflicts,
-            Some("install-module") => {
-                let component = match positional.first().map(String::as_str) {
-                    Some("keystore") => Component::Keystore,
-                    Some("integrity") => Component::Integrity,
+            Some(name) if name == "disable-conflicts" => Command::DisableConflicts,
+            Some(name) if name == "install-module" => {
+                let component = match positional.first() {
+                    Some(component) if component == "keystore" => Component::Keystore,
+                    Some(component) if component == "integrity" => Component::Integrity,
                     _ => return Err(lexopt::Error::from("install-module needs keystore or integrity, then a zip")),
                 };
                 let zip = positional.get(1).ok_or_else(|| lexopt::Error::from("install-module needs a module zip"))?;
                 Command::InstallModule { component, zip: zip.into() }
             }
-            Some("hook") => match positional.first().map(String::as_str) {
-                Some("install") => Command::InstallHook { package: required(package, "hook install")?, watch: !no_watch },
-                Some("remove") => Command::RemoveHook,
+            Some(name) if name == "hook" => match positional.first() {
+                Some(sub) if sub == "install" => Command::InstallHook { package: required(package, "hook install")?, watch: !no_watch },
+                Some(sub) if sub == "remove" => Command::RemoveHook,
                 _ => return Err(lexopt::Error::from("hook needs install or remove")),
             },
-            Some("version") => Command::Version,
-            Some(other) => return Err(lexopt::Error::from(format!("unknown command {other}"))),
+            Some(name) if name == "version" => Command::Version,
+            Some(other) => return Err(lexopt::Error::from(format!("unknown command {}", other.to_string_lossy()))),
             None => return Err(lexopt::Error::from("a command is missing")),
         };
         if !root.is_absolute() {
@@ -172,14 +174,6 @@ options: --root DIR   the base directory, an absolute path (default /)";
 
     fn read(path: &PathBuf) -> Result<Vec<u8>, ReplayError> {
         fs::read(path).map_err(|error| ReplayError::io_at("read", path, error))
-    }
-
-    /// The settings of `--settings`, or the defaults.
-    fn settings(&self) -> Result<Settings, ReplayError> {
-        match &self.settings {
-            None => Ok(Settings::default()),
-            Some(path) => Settings::parse(&CommandLine::read(path)?),
-        }
     }
 
     /// The settings of `--settings`, or those `apply` saved.
@@ -222,16 +216,16 @@ options: --root DIR   the base directory, an absolute path (default /)";
             }
             Command::InstallFingerprint { file, source } => {
                 Engine::require_root()?;
-                let settings = self.settings()?;
+                let settings = self.settings_or_saved(engine)?;
                 CommandLine::json(&engine.install_fingerprint(&CommandLine::read(file)?, source.clone(), &settings)?)
             }
             Command::Targets => {
                 Engine::require_root()?;
-                CommandLine::json(&engine.build_targets(&self.settings()?)?)
+                CommandLine::json(&engine.build_targets(&self.settings_or_saved(engine)?)?)
             }
             Command::Apply { mode } => {
                 Engine::require_root()?;
-                CommandLine::json(&engine.apply(&self.settings()?, *mode, status)?)
+                CommandLine::json(&engine.apply(&self.settings_or_saved(engine)?, *mode, status)?)
             }
             Command::Boot { package } => CommandLine::json(&engine.boot(package)?),
             Command::Watch { package } => CommandLine::json(&engine.watch(package, &PackageWatcher::new(&engine.layout))?),
@@ -255,7 +249,7 @@ options: --root DIR   the base directory, an absolute path (default /)";
             }
             Command::InstallModule { component, zip } => {
                 Engine::require_root()?;
-                Ok(json!({ "output": engine.install_module(*component, &zip.to_string_lossy())? }))
+                Ok(json!({ "output": engine.install_module(*component, zip.as_os_str())? }))
             }
             Command::InstallHook { package, watch } => {
                 Engine::require_root()?;
