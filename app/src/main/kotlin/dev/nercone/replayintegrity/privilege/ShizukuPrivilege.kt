@@ -28,6 +28,9 @@ class ShizukuPrivilege(val context: Context) : Privilege {
     /** Written by Shizuku's callback on the main thread too, so it is read from any thread. */
     @Volatile
     var service: ICommandService? = null
+    /** The connection [service] is bound with, so that a failed call can release it too. */
+    @Volatile
+    var connection: ServiceConnection? = null
 
     override val kind: Privilege.Kind
         get() = if (isSui) Privilege.Kind.SUI else Privilege.Kind.SHIZUKU
@@ -117,7 +120,24 @@ class ShizukuPrivilege(val context: Context) : Privilege {
             val result = try {
                 service.execute(command.toTypedArray(), timeoutMillis)
             } catch (error: Exception) {
-                mutex.withLock { this@ShizukuPrivilege.service = null }
+                // The call failed while the service may still run, so its connection is
+                // released with Shizuku, as the connection of a service that never started
+                // is; keeping it would leave Shizuku holding a connection no call uses, and
+                // every later call would add another. On the main thread, as in `connect`.
+                val failed = mutex.withLock {
+                    val failed = this@ShizukuPrivilege.connection
+                    this@ShizukuPrivilege.connection = null
+                    this@ShizukuPrivilege.service = null
+                    failed
+                }
+                if (failed != null) {
+                    withContext(NonCancellable + Dispatchers.Main) {
+                        try {
+                            Shizuku.unbindUserService(arguments, failed, false)
+                        } catch (_: RuntimeException) {
+                        }
+                    }
+                }
                 throw PrivilegeException("the Shizuku service failed", error)
             }
             CommandResult(
@@ -138,7 +158,12 @@ class ShizukuPrivilege(val context: Context) : Privilege {
             }
 
             override fun onServiceDisconnected(name: ComponentName) {
-                service = null
+                // The callback of a connection that a later attempt replaced must not clear
+                // the service of the connection that replaced it.
+                if (this@ShizukuPrivilege.connection === this) {
+                    this@ShizukuPrivilege.service = null
+                    this@ShizukuPrivilege.connection = null
+                }
             }
         }
         var connected: ICommandService? = null
@@ -165,6 +190,7 @@ class ShizukuPrivilege(val context: Context) : Privilege {
         }
         val service = connected ?: throw PrivilegeException("the Shizuku service did not start")
         this.service = service
+        this.connection = connection
         service
     }
 

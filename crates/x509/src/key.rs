@@ -57,8 +57,8 @@ impl PublicKey {
             return Err(X509Error::Structure("an RSA public key is not a SEQUENCE"));
         }
         let mut fields = key.reader()?;
-        let modulus = fields.expect(Tag::INTEGER)?.integer()?.magnitude().to_vec();
-        let exponent = fields.expect(Tag::INTEGER)?.integer()?.magnitude().to_vec();
+        let modulus = positive_magnitude(&fields.expect(Tag::INTEGER)?)?;
+        let exponent = positive_magnitude(&fields.expect(Tag::INTEGER)?)?;
         fields.finish()?;
         Ok(PublicKey::RSA { modulus, exponent })
     }
@@ -127,7 +127,14 @@ impl PrivateKey {
         if fields.expect(Tag::INTEGER)?.integer()?.to_u64() != Some(1) {
             return Err(X509Error::Structure("an EC private key is not version 1"));
         }
-        fields.expect(Tag::OCTET_STRING)?;
+        // RFC 5915 3: the OCTET STRING holds the private value, the integer d in the range
+        // 1 to n-1. A key that carries none, or the zero one, can sign nothing its certificate
+        // chain vouches for, so it is refused rather than judged usable and counted towards
+        // STRONG.
+        let scalar = fields.expect(Tag::OCTET_STRING)?.octet_string()?;
+        if scalar.is_empty() || scalar.iter().all(|byte| *byte == 0) {
+            return Err(X509Error::Structure("an EC private key has no usable private value"));
+        }
         let inner_curve = match fields.read_optional(Tag::context(0, true))? {
             Some(explicit) => {
                 let mut inner = explicit.reader()?;
@@ -155,16 +162,31 @@ impl PrivateKey {
         Ok(PrivateKey::EC { curve: inner_curve.or(curve), public_point })
     }
 
-    /// Parses an RSAPrivateKey (RFC 8017 A.1.2).
+    /// Parses an RSAPrivateKey (RFC 8017 A.1.2): the version, the nine required fields and the
+    /// optional `otherPrimeInfos` of a multi-prime key. A block that stops after the modulus and
+    /// the exponent is an RSAPublicKey wearing a private key's clothes: a keystore daemon cannot
+    /// load it, so it is refused here rather than judged usable and installed over a working one.
     pub fn from_pkcs1(der: &[u8]) -> Result<PrivateKey, X509Error> {
         let key = Element::parse(der)?;
         if key.tag != Tag::SEQUENCE {
             return Err(X509Error::Structure("an RSA private key is not a SEQUENCE"));
         }
         let mut fields = key.reader()?;
-        fields.expect(Tag::INTEGER)?;
-        let modulus = fields.expect(Tag::INTEGER)?.integer()?.magnitude().to_vec();
-        let exponent = fields.expect(Tag::INTEGER)?.integer()?.magnitude().to_vec();
+        let version = fields.expect(Tag::INTEGER)?.integer()?.to_u64();
+        if !matches!(version, Some(0) | Some(1)) {
+            return Err(X509Error::Structure("an unknown RSA private key version"));
+        }
+        let modulus = positive_magnitude(&fields.expect(Tag::INTEGER)?)?;
+        let exponent = positive_magnitude(&fields.expect(Tag::INTEGER)?)?;
+        // The private components d, p, q, exponent1, exponent2 and coefficient are required.
+        for _ in 0..6 {
+            fields.expect(Tag::INTEGER)?;
+        }
+        if version == Some(1) {
+            // A multi-prime key carries the other primes after the nine fields.
+            fields.read_optional(Tag::SEQUENCE)?;
+        }
+        fields.finish()?;
         Ok(PrivateKey::RSA { modulus, exponent })
     }
 
@@ -193,4 +215,19 @@ impl PrivateKey {
             PrivateKey::RSA { .. } => "rsa",
         }
     }
+}
+
+/// The magnitude of an INTEGER of an RSA key, which RFC 8017 A.1.1 and A.1.2 require to be
+/// positive: a DER INTEGER can be negative, and `[0xff]` is the minimal encoding of -1, which
+/// the magnitude alone would carry into the key; zero is a valid modulus or exponent for no key.
+fn positive_magnitude(field: &Element) -> Result<Vec<u8>, X509Error> {
+    let integer = field.integer()?;
+    if integer.is_negative() {
+        return Err(X509Error::Structure("an RSA key holds a negative integer"));
+    }
+    let magnitude = integer.magnitude();
+    if magnitude.iter().all(|byte| *byte == 0) {
+        return Err(X509Error::Structure("an RSA key holds a zero integer"));
+    }
+    Ok(magnitude.to_vec())
 }

@@ -1,3 +1,4 @@
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
 use android::SystemCommand;
@@ -88,25 +89,24 @@ impl RootManager {
 
     /// The arguments that install a module zip: `magisk --install-module ZIP`,
     /// `ksud module install ZIP`, `apd module install ZIP`.
-    pub fn install_arguments(&self, zip: &str) -> Vec<String> {
+    pub fn install_arguments(&self, zip: &OsStr) -> Vec<OsString> {
         match self {
-            RootManager::Magisk => vec!["--install-module".to_string(), zip.to_string()],
-            RootManager::KernelSU | RootManager::APatch => vec!["module".to_string(), "install".to_string(), zip.to_string()],
+            RootManager::Magisk => vec![OsString::from("--install-module"), zip.to_owned()],
+            RootManager::KernelSU | RootManager::APatch => vec!["module".into(), "install".into(), zip.to_owned()],
         }
     }
 
     /// Installs a module zip, which takes effect at the next boot. Returns the output of the
     /// root manager.
-    pub fn install_module(&self, layout: &Layout, zip: &str) -> Result<String, ReplayError> {
+    pub fn install_module(&self, layout: &Layout, zip: &OsStr) -> Result<String, ReplayError> {
         let program = self.program(layout).ok_or_else(|| ReplayError::refused(format!("the program of {self:?} was not found")))?;
-        let program = program.to_string_lossy().into_owned();
         let arguments = self.install_arguments(zip);
-        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        let arguments: Vec<&OsStr> = arguments.iter().map(OsString::as_os_str).collect();
         let output = SystemCommand::output(&program, &arguments)?;
         let text = format!("{}{}", output.stdout, output.stderr);
         if !output.success() {
             return Err(ReplayError::Command(android::CommandError::Failed {
-                command: format!("{program} {}", arguments.join(" ")),
+                command: format!("{} {}", program.display(), arguments.iter().map(|argument| argument.to_string_lossy()).collect::<Vec<_>>().join(" ")),
                 status: output.status,
                 output: text,
             }));
@@ -119,7 +119,7 @@ impl RootManager {
         let modules = Zygisk::MODULES.iter().filter(|id| Module::read(layout, id).is_some_and(|module| module.is_active())).map(|id| id.to_string()).collect();
         let magisk_builtin = match self {
             RootManager::Magisk => self.program(layout).and_then(|program| {
-                let output = SystemCommand::output(&program.to_string_lossy(), &["--sqlite", "SELECT value FROM settings WHERE key='zygisk'"]).ok()?;
+                let output = SystemCommand::output(&program, &["--sqlite", "SELECT value FROM settings WHERE key='zygisk'"]).ok()?;
                 // The setting is absent until it is changed once; its default is off.
                 Some(output.stdout.lines().any(|line| line.trim() == "value=1"))
             }),

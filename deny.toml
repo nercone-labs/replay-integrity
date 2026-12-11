@@ -1,4 +1,4 @@
-# cargo-deny: run by the test-deny job of nercone-dev/workflows' test.yml.
+# cargo-deny: run by the test-rust-deny job of nercone-dev/workflows' test.yml.
 
 [graph]
 # Every feature, so an optional dependency is checked as well as a default one.

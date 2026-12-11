@@ -7,7 +7,8 @@ use serde::Serialize;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum KeyProblem {
-    /// The private key does not belong to the first certificate of its chain.
+    /// The private key does not belong to the first certificate of its chain, or cannot be
+    /// compared with it (an EC private key without its public point, say).
     KeyMismatch,
     /// A problem of the certificate chain (link, validity, revocation, root).
     Chain(ChainProblem),
@@ -66,9 +67,9 @@ impl KeyboxVerdict {
         self.keys.iter().any(|key| key.algorithm == algorithm.name() && key.is_usable())
     }
 
-    /// Whether the keybox is worth installing: at least one key whose private key does not
-    /// disagree with its certificate. Trust, validity and revocation are reported but do not
-    /// block installation, so a user may install a keybox the verdict flags as weak.
+    /// Whether the keybox is worth installing: at least one key whose private key matches its
+    /// certificate. Trust, validity and revocation are reported but do not block installation, so
+    /// a user may install a keybox the verdict flags as weak.
     pub fn is_installable(&self) -> bool {
         self.keys.iter().any(|key| !key.problems.contains(&KeyProblem::KeyMismatch))
     }
@@ -92,8 +93,9 @@ impl KeyboxVerdict {
     /// The indices of the keys worth writing: the usable ones when there are any, so that the
     /// daemon never picks a revoked or untrusted key over a usable one; otherwise every key
     /// whose private key matches its certificate, because a weak keybox the user chose is still
-    /// theirs to install. A key whose private key does not match is never written: it cannot
-    /// sign anything its chain vouches for.
+    /// theirs to install. A key whose private key does not match, or cannot be compared with,
+    /// its certificate is never written: it cannot show that it signs anything its chain vouches
+    /// for.
     pub fn keys_to_write(&self) -> Vec<usize> {
         let usable: Vec<usize> = self.keys.iter().enumerate().filter(|(_, key)| key.is_usable()).map(|(index, _)| index).collect();
         if !usable.is_empty() {
@@ -109,6 +111,29 @@ impl KeyboxVerdict {
 
     pub fn usable_keys(&self) -> usize {
         self.keys.iter().filter(|key| key.is_usable()).count()
+    }
+
+    /// The verdict with the validity problems of its keys set aside: `NotYetValid` and `Expired`
+    /// are left out of every key, and every other problem — the key match, revocation, the root,
+    /// the hardware — stays. For a check at a clock that is known to be wrong, where the validity
+    /// periods tell nothing (`Engine::warn_wrong_clock`). Only the certainty of such a clock sets
+    /// them aside, never a problem that looks like one: a keybox whose certificates are genuinely
+    /// not valid yet must not be able to claim a wrong clock and replace a working keybox.
+    pub fn without_validity(&self) -> KeyboxVerdict {
+        let keys = self
+            .keys
+            .iter()
+            .map(|key| KeyVerdict {
+                problems: key
+                    .problems
+                    .iter()
+                    .filter(|problem| !matches!(problem, KeyProblem::Chain(ChainProblem::NotYetValid { .. }) | KeyProblem::Chain(ChainProblem::Expired { .. })))
+                    .cloned()
+                    .collect(),
+                ..key.clone()
+            })
+            .collect();
+        KeyboxVerdict { keys, ..self.clone() }
     }
 }
 
@@ -127,7 +152,11 @@ impl Verifier {
     /// `now`, and that the attested key is in secure hardware.
     pub fn check_key(&self, key: &KeyboxKey, now: Time) -> KeyVerdict {
         let mut problems = Vec::new();
-        if key.matches_certificate() == Some(false) {
+        if key.matches_certificate() != Some(true) {
+            // A key that cannot be compared — an EC private key without its public point, say —
+            // is no better than one that does not match: it cannot show that it signs what its
+            // chain vouches for, so it is never usable, never installable, and never ranks above
+            // an installed keybox it might replace.
             problems.push(KeyProblem::KeyMismatch);
         }
         let chain = Chain::new(key.certificates.clone());

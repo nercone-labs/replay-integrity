@@ -26,6 +26,15 @@ import kotlinx.serialization.json.jsonObject
  */
 class Settings(context: Context) {
     val preferences = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+
+    /**
+     * Whether the stored document could not be read, so the defaults are in use. The document is
+     * kept as it is under [VALUES_CORRUPT], and the application tells the user (it notifies once
+     * the channel exists).
+     */
+    var unreadable = false
+        private set
+
     val values = MutableStateFlow(read())
 
     /** The preferences. Every field has a default, so that a document of an earlier version reads. */
@@ -145,7 +154,13 @@ class Settings(context: Context) {
 
     fun read(): Values {
         val text = preferences.getString(VALUES, null) ?: return Values()
-        return runCatching { decode(text) }.getOrDefault(Values())
+        return runCatching { decode(text) }.getOrElse {
+            // The defaults would undo the user's choices, and the next update would overwrite the
+            // document, so it is kept as it is under a key of its own.
+            preferences.edit(commit = true) { putString(VALUES_CORRUPT, text) }
+            unreadable = true
+            Values()
+        }
     }
 
     /**
@@ -166,6 +181,9 @@ class Settings(context: Context) {
     companion object {
         const val NAME = "settings"
         const val VALUES = "values"
+
+        /** The stored document that could not be read, kept as it is; see [Settings.read]. */
+        const val VALUES_CORRUPT = "values.corrupt"
         const val DEFAULT_REFRESH_HOURS = 6
         val REFRESH_CHOICES = listOf(0, 3, 6, 12, 24)
         const val DEFAULT_EXPIRY_MARGIN_HOURS = 48

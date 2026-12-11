@@ -78,7 +78,19 @@ impl Certificate {
                 }
             }
         };
-        let serial = fields.expect(Tag::INTEGER)?.integer()?.bytes.to_vec();
+        let serial = fields.expect(Tag::INTEGER)?.integer()?;
+        // RFC 5280 4.1.2.2: the serial number MUST be a positive integer. The status list
+        // represents a serial by its hexadecimal without leading zeros, and refuses a key that
+        // starts with 0, so neither a negative number nor zero has a key there: the revocation
+        // of a certificate carrying one could never be seen, and it is refused rather than
+        // carried with a revocation that cannot be checked.
+        if serial.is_negative() {
+            return Err(X509Error::Structure("a certificate serial number is negative"));
+        }
+        if serial.bytes.iter().all(|byte| *byte == 0) {
+            return Err(X509Error::Structure("a certificate serial number is zero"));
+        }
+        let serial = serial.bytes.to_vec();
         let inner_algorithm = AlgorithmIdentifier::from_element(&fields.read()?)?;
         if inner_algorithm != signature_algorithm {
             // RFC 5280 4.1.1.2: the two fields MUST be identical.

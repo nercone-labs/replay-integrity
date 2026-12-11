@@ -1,7 +1,7 @@
 //! Tests of PEM decoding, certificate parsing and name formatting. The certificates are the
 //! Google attestation roots that developer.android.com publishes, which are stable public data.
 
-use x509::{Certificate, Name, Pem, PublicKey, X509Error};
+use x509::{Certificate, Name, Pem, PrivateKey, PublicKey, X509Error};
 
 /// The 2022 RSA attestation root of Google (shared public key with the 2016/2019/2021 roots).
 const RSA_ROOT: &str = "-----BEGIN CERTIFICATE-----
@@ -50,6 +50,15 @@ MAoGCCqGSM49BAMDA2gAMGUCMETfjPO/HwqReR2CS7p0ZWoD/LHs6hDi422opifH
 EUaYLxwGlT9SLdjkVpz0UUOR5wIxAIoGyxGKRHVTpqpGRFiJtQEOOTp/+s1GcxeY
 uR2zh/80lQyu9vAFCj6E4AXc+osmRg==
 -----END CERTIFICATE-----";
+
+/// A SEQUENCE of `contents`, for the keys the tests craft by hand. The tests keep them under
+/// 128 bytes, so the short form is the one DER requires for their length.
+fn der_sequence(contents: &[u8]) -> Vec<u8> {
+    assert!(contents.len() < 0x80);
+    let mut der = vec![0x30, contents.len() as u8];
+    der.extend_from_slice(contents);
+    der
+}
 
 #[test]
 fn pem_blocks_are_read_in_order_despite_surrounding_text() {
@@ -101,4 +110,103 @@ fn garbage_is_rejected() {
     assert!(matches!(Certificate::parse(&[0x30, 0x00]), Err(X509Error::DER(_) | X509Error::Structure(_))));
     assert!(Pem::parse_all("-----BEGIN X-----\nnot base64 @@@\n-----END X-----").is_err());
     assert!(Certificate::parse_pem("no blocks here").unwrap().is_empty());
+}
+
+#[test]
+fn a_negative_serial_number_is_rejected() {
+    // RFC 5280 4.1.2.2: the serial number MUST be positive, and the status list represents a
+    // serial by its hexadecimal, which a negative number has none of: a revocation of such a
+    // certificate could never be seen, so the certificate is refused. The EC root's serial is
+    // the INTEGER at offset 13 (the two SEQUENCE headers and the version take 13 bytes), and
+    // its first contents byte, the 0x00 sign byte, is at offset 15; setting its sign bit makes
+    // the serial negative and nothing else of the certificate change.
+    let mut der = Pem::parse_all(EC_ROOT).unwrap()[0].data.clone();
+    assert_eq!(&der[13..15], &[0x02, 0x11]);
+    assert_eq!(der[15], 0x00);
+    der[15] |= 0x80;
+    assert!(matches!(Certificate::parse(&der), Err(X509Error::Structure(_))));
+}
+
+#[test]
+fn a_zero_serial_number_is_rejected() {
+    // RFC 5280 4.1.2.2: the serial number MUST be positive, and zero is not. The status list
+    // has no key for it — a serial is written without leading zeros, and a key that starts
+    // with 0 is refused — so the revocation of a certificate carrying zero could never be
+    // seen, and it is refused as a negative serial is. The EC root's serial is the INTEGER at
+    // offset 13; replacing its 17 contents bytes with the single 0x00 of zero shortens the
+    // contents of the TBS and of the certificate by 16 bytes, so both lengths are written
+    // back and nothing else of the certificate changes.
+    let mut der = Pem::parse_all(EC_ROOT).unwrap()[0].data.clone();
+    assert_eq!(&der[0..2], &[0x30, 0x82]);
+    assert_eq!(&der[4..6], &[0x30, 0x82]);
+    assert_eq!(&der[13..15], &[0x02, 0x11]);
+    let certificate_length = u16::from_be_bytes([der[2], der[3]]);
+    let tbs_length = u16::from_be_bytes([der[6], der[7]]);
+    der.splice(13..32, [0x02, 0x01, 0x00]);
+    der[2..4].copy_from_slice(&(certificate_length - 16).to_be_bytes());
+    der[6..8].copy_from_slice(&(tbs_length - 16).to_be_bytes());
+    assert!(matches!(Certificate::parse(&der), Err(X509Error::Structure(_))));
+}
+
+#[test]
+fn an_rsa_private_key_that_stops_at_its_public_half_is_rejected() {
+    // RFC 8017 A.1.2 requires the private components d, p, q, exponent1, exponent2 and the
+    // coefficient. A block that carries only the version, the modulus and the exponent is an
+    // RSAPublicKey wearing a private key's clothes: a keystore daemon cannot load it, and a
+    // verdict of "usable" would let such a keybox replace a working one under no-downgrade,
+    // so the parser refuses it. The block ends after the exponent, so the first missing
+    // component ends the data.
+    let stub = der_sequence(&[
+        0x02, 0x01, 0x00, // version 0
+        0x02, 0x01, 0x7b, // the modulus, a positive number
+        0x02, 0x01, 0x03, // the exponent, 3
+    ]);
+    assert!(matches!(PrivateKey::from_pkcs1(&stub), Err(X509Error::DER(_))));
+}
+
+#[test]
+fn an_ec_private_key_without_a_usable_private_value_is_rejected() {
+    // RFC 5915 3: the OCTET STRING holds the private value d, in the range 1 to n-1. A key
+    // that carries none, or the zero one, can sign nothing, yet it would count towards STRONG
+    // and replace a working keybox, so it is refused.
+    let without_scalar = der_sequence(&[
+        0x02, 0x01, 0x01, // version 1
+        0x04, 0x00, // an OCTET STRING without contents
+    ]);
+    let with_zero_scalar = der_sequence(&[
+        0x02, 0x01, 0x01, // version 1
+        0x04, 0x01, 0x00, // an OCTET STRING of the zero
+    ]);
+    assert!(matches!(PrivateKey::from_sec1(&without_scalar, None), Err(X509Error::Structure(_))));
+    assert!(matches!(PrivateKey::from_sec1(&with_zero_scalar, None), Err(X509Error::Structure(_))));
+}
+
+#[test]
+fn an_rsa_key_with_a_negative_or_zero_modulus_or_exponent_is_rejected() {
+    // RFC 8017 A.1.1 and A.1.2: the modulus and the exponent are positive. A DER INTEGER can
+    // be negative, and [0xff] is the minimal encoding of -1, which the magnitude alone would
+    // carry into the key; zero is a valid modulus or exponent for no key. The public and the
+    // private key refuse them the same way.
+    let negative_modulus = der_sequence(&[
+        0x02, 0x01, 0xff, // the modulus, -1
+        0x02, 0x01, 0x03, // the exponent, 3
+    ]);
+    let zero_exponent = der_sequence(&[
+        0x02, 0x01, 0x7b, // the modulus
+        0x02, 0x01, 0x00, // the exponent, zero
+    ]);
+    let private_with_negative_modulus = der_sequence(&[
+        0x02, 0x01, 0x00, // version 0
+        0x02, 0x01, 0xff, // the modulus, -1
+        0x02, 0x01, 0x03, // the exponent, 3
+        0x02, 0x01, 0x01, // d
+        0x02, 0x01, 0x01, // p
+        0x02, 0x01, 0x01, // q
+        0x02, 0x01, 0x01, // exponent1
+        0x02, 0x01, 0x01, // exponent2
+        0x02, 0x01, 0x01, // coefficient
+    ]);
+    assert!(matches!(PublicKey::from_rsa_public_key(&negative_modulus), Err(X509Error::Structure(_))));
+    assert!(matches!(PublicKey::from_rsa_public_key(&zero_exponent), Err(X509Error::Structure(_))));
+    assert!(matches!(PrivateKey::from_pkcs1(&private_with_negative_modulus), Err(X509Error::Structure(_))));
 }

@@ -20,6 +20,25 @@ object ProcessRunner {
      */
     const val DRAIN_MILLIS = 5_000L
 
+    /**
+     * How long the ended-but-not-reaped process is waited for after it was killed. `SIGKILL`
+     * takes effect at once for a running process, but one stuck in uninterruptible sleep (a
+     * kernel I/O wait) does not answer to it until the kernel lets it, and waiting for that
+     * without end would hang the caller for good. Such a process is left to end on its own; the
+     * output still open is reported as empty, as above.
+     */
+    const val KILL_WAIT_MILLIS = 5_000L
+
+    /**
+     * How many bytes are read from each output at most. The output of the engine is one JSON
+     * document, and even a verbose log is a few hundred kilobytes, so this is never reached by a
+     * sound run; a process that streams gigabytes (a broken engine, a wrapper that dumps a file
+     * to the standard output) must not exhaust the heap of the application. Output past the
+     * bound is cut, and the cut document then fails to parse where it is read, reporting that
+     * something went wrong rather than ending the application.
+     */
+    const val MAX_OUTPUT_BYTES = 16 * 1024 * 1024
+
     fun run(command: List<String>, timeoutMillis: Long): CommandResult {
         val process = ProcessBuilder(command).start()
         process.outputStream.close()
@@ -28,16 +47,30 @@ object ProcessRunner {
         // The readers are daemons, so that one still blocked by such a child does not keep the
         // process of the application alive; a failed read leaves the output empty.
         val readers = listOf(
-            thread(name = "stdout", isDaemon = true) { stdout.set(runCatching { process.inputStream.bufferedReader().readText() }.getOrDefault("")) },
-            thread(name = "stderr", isDaemon = true) { stderr.set(runCatching { process.errorStream.bufferedReader().readText() }.getOrDefault("")) },
+            thread(name = "stdout", isDaemon = true) { stdout.set(runCatching { readCapped(process.inputStream) }.getOrDefault("")) },
+            thread(name = "stderr", isDaemon = true) { stderr.set(runCatching { readCapped(process.errorStream) }.getOrDefault("")) },
         )
         val finished = process.waitFor(timeoutMillis, TimeUnit.MILLISECONDS)
         if (!finished) {
             process.destroyForcibly()
-            process.waitFor()
+            process.waitFor(KILL_WAIT_MILLIS, TimeUnit.MILLISECONDS)
         }
         val deadline = System.nanoTime() + DRAIN_MILLIS * 1_000_000
         readers.forEach { it.join(maxOf(1L, (deadline - System.nanoTime()) / 1_000_000)) }
         return CommandResult(if (finished) process.exitValue() else TIMEOUT_EXIT_CODE, stdout.get(), stderr.get())
+    }
+
+    /** Reads `input` until its end or `MAX_OUTPUT_BYTES`, as `readText` does but bounded. */
+    private fun readCapped(input: java.io.InputStream): String {
+        val collected = java.io.ByteArrayOutputStream()
+        val chunk = ByteArray(8192)
+        var total = 0
+        while (total < MAX_OUTPUT_BYTES) {
+            val read = input.read(chunk, 0, minOf(chunk.size, MAX_OUTPUT_BYTES - total))
+            if (read == -1) break
+            collected.write(chunk, 0, read)
+            total += read
+        }
+        return collected.toString(Charsets.UTF_8)
     }
 }

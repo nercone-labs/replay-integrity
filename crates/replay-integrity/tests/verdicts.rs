@@ -83,3 +83,45 @@ fn a_keybox_is_installable_with_one_matching_key() {
     assert!(!verdict(vec![key("ecdsa", vec![KeyProblem::KeyMismatch])]).is_installable());
     assert!(!verdict(Vec::new()).is_installable());
 }
+
+/// At a clock that is known to be wrong — before the Unix epoch, where no certificate can be
+/// valid — the validity problems are set aside and every other problem stays, so that a revoked
+/// keybox still cannot replace a working one by way of the wrong clock.
+#[test]
+fn a_wrong_clock_sets_the_validity_problems_aside_and_keeps_every_other() {
+    let not_yet_valid = key("ecdsa", vec![KeyProblem::Chain(ChainProblem::NotYetValid { index: 0, not_before: 1 })]);
+    let expired = key("rsa", vec![KeyProblem::Chain(ChainProblem::Expired { index: 0, not_after: 1 })]);
+    let mixed = key(
+        "ecdsa",
+        vec![
+            KeyProblem::Chain(ChainProblem::NotYetValid { index: 0, not_before: 1 }),
+            KeyProblem::Chain(ChainProblem::Revoked { index: 0, serial: "1".to_string(), status: CertificateStatus::Revoked, reason: None }),
+        ],
+    );
+    let checked = verdict(vec![not_yet_valid, expired, revoked("ecdsa"), mixed, key("ecdsa", vec![KeyProblem::KeyMismatch])]);
+    let lenient = checked.without_validity();
+    // A key whose only problem was a validity period is usable again at a wrong clock.
+    assert!(lenient.keys[0].is_usable());
+    assert!(lenient.keys[1].is_usable());
+    // Revocation and the key match stay, also in a key that carried a validity problem.
+    assert!(!lenient.keys[2].is_usable());
+    assert_eq!(
+        lenient.keys[3].problems,
+        vec![KeyProblem::Chain(ChainProblem::Revoked { index: 0, serial: "1".to_string(), status: CertificateStatus::Revoked, reason: None })]
+    );
+    assert_eq!(lenient.keys[4].problems, vec![KeyProblem::KeyMismatch]);
+    // The rest of the verdict is untouched.
+    assert_eq!(lenient.revocation_checked, checked.revocation_checked);
+    assert_eq!(lenient.defect, checked.defect);
+}
+
+#[test]
+fn at_a_wrong_clock_a_revoked_keybox_still_ranks_below_a_usable_one() {
+    let offered = verdict(vec![revoked("ecdsa")]).without_validity();
+    let installed = verdict(vec![usable("ecdsa")]).without_validity();
+    assert!(!offered.may_replace(Some(&installed)));
+    // A keybox whose only problem was a validity period ranks as usable, so it may replace one.
+    let not_yet_valid = verdict(vec![key("ecdsa", vec![KeyProblem::Chain(ChainProblem::NotYetValid { index: 0, not_before: 1 })])]).without_validity();
+    assert!(not_yet_valid.may_replace(Some(&installed)));
+    assert_eq!(not_yet_valid.rank(), (true, 1));
+}

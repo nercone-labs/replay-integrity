@@ -1,3 +1,5 @@
+use std::ffi::OsStr;
+
 use android::{ActivityManager, Capability, DeviceKeystore, KeyDeletion, PackageList, PackageManager, ProcessCapabilities};
 use attestation::{StatusList, TrustAnchors};
 use der::Time;
@@ -208,6 +210,29 @@ impl Engine {
         Time { seconds: i64::try_from(Log::now()).unwrap_or(0) }
     }
 
+    /// Whether the device clock is before the Unix epoch, and so certainly wrong: no certificate
+    /// can be valid at such a time, and every time-based judgement — a validity period, an expiry
+    /// margin — then tells nothing. `Log::now` saturates at zero for such a clock, so the verdicts
+    /// are checked with the validity problems set aside (`KeyboxVerdict::without_validity`), as
+    /// the persisted keys are when their chains read as not valid yet (`PersistedKey::is_unusable`),
+    /// and only the key match, the revocation and the root count. A clock that is merely behind is
+    /// not told apart from certificates that are genuinely not valid yet, and is not set aside
+    /// for: an offered keybox would then replace a working one by claiming the clock is wrong.
+    fn warn_wrong_clock(&mut self) -> bool {
+        let wrong = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).is_err();
+        if wrong {
+            self.log.warning("the device clock is before the Unix epoch, so the validity of the certificates is not judged; the key match, the revocation and the root still are");
+        }
+        wrong
+    }
+
+    /// The verdict of `document` at `now`, with the validity problems set aside when the device
+    /// clock is before the Unix epoch (`wrong_clock`, `Engine::warn_wrong_clock`).
+    fn verdict(verifier: &Verifier, document: &KeyboxDocument, now: Time, wrong_clock: bool) -> KeyboxVerdict {
+        let verdict = verifier.check(document, now);
+        if wrong_clock { verdict.without_validity() } else { verdict }
+    }
+
     fn text(bytes: &[u8], what: &str) -> Result<String, ReplayError> {
         String::from_utf8(bytes.to_vec()).map_err(|_| ReplayError::Rejected(vec![format!("the {what} is not UTF-8 text")]))
     }
@@ -262,7 +287,8 @@ impl Engine {
     /// only for the installed keybox and the one mirror known to serve broken markup.
     pub fn inspect_keybox(&mut self, bytes: &[u8], status_json: Option<&str>, lenient: bool) -> Result<KeyboxVerdict, ReplayError> {
         let document = Engine::read_keybox(bytes, lenient)?;
-        Ok(self.verifier(status_json).check(&document, Engine::now()))
+        let wrong_clock = self.warn_wrong_clock();
+        Ok(Engine::verdict(&self.verifier(status_json), &document, Engine::now(), wrong_clock))
     }
 
     pub fn inspect_fingerprint(&mut self, bytes: &[u8]) -> Result<FingerprintReport, ReplayError> {
@@ -295,7 +321,8 @@ impl Engine {
         let document = Engine::read_keybox(bytes, lenient)?;
         let verifier = self.verifier(status_json);
         let now = Engine::now();
-        let verdict = verifier.check(&document, now);
+        let wrong_clock = self.warn_wrong_clock();
+        let verdict = Engine::verdict(&verifier, &document, now, wrong_clock);
         if !verdict.is_installable() {
             return Err(ReplayError::Rejected(vec!["the keybox has no key whose private key matches its certificate".to_string()]));
         }
@@ -306,11 +333,11 @@ impl Engine {
         let current = Files::read_optional(&path)?;
         if policy != KeyboxPolicy::Replace {
             let installed_document = current.as_deref().and_then(|bytes| Engine::read_keybox(bytes, true).ok());
-            let installed = installed_document.as_ref().map(|document| verifier.check(document, now));
+            let installed = installed_document.as_ref().map(|document| Engine::verdict(&verifier, document, now, wrong_clock));
             let installed_later = match policy {
-                KeyboxPolicy::WhenNeeded { margin_seconds } => {
-                    installed_document.as_ref().map(|document| verifier.check(document, Time { seconds: now.seconds.saturating_add(margin_seconds) }))
-                }
+                KeyboxPolicy::WhenNeeded { margin_seconds } => installed_document
+                    .as_ref()
+                    .map(|document| Engine::verdict(&verifier, document, Time { seconds: now.seconds.saturating_add(margin_seconds) }, wrong_clock)),
                 KeyboxPolicy::Replace | KeyboxPolicy::NoDowngrade => None,
             };
             let declined = policy.declines(&verdict, installed.as_ref(), installed_later.as_ref());
@@ -348,7 +375,15 @@ impl Engine {
             Files::write_atomic(&path, rendered.as_bytes(), KeystoreConfig::KEYBOX_MODE)?;
             self.log.info(format!("installed a keybox: {} of {} key(s) usable now, {dropped_keys} left out", verdict.usable_keys(), verdict.keys.len()));
         }
-        self.update_state(|state| state.keybox = Some(InstalledFile { sha256: sha256.clone(), source, installed_at: Log::now() }))?;
+        self.update_state(|state| {
+            // The record describes the file as installed: the same bytes again leave the record
+            // of the install that put them there, as `repair_keybox` changes only the hash of a
+            // keybox it writes again. A missing record, or one of another file, is written.
+            let kept = !changed && state.keybox.as_ref().is_some_and(|installed| installed.sha256 == sha256);
+            if !kept {
+                state.keybox = Some(InstalledFile { sha256: sha256.clone(), source, installed_at: Log::now() });
+            }
+        })?;
         Ok(InstallReport { sha256, changed, verdict: Some(verdict), dropped_keys, declined: None, fingerprint: None })
     }
 
@@ -390,7 +425,7 @@ impl Engine {
             return Err(ReplayError::Rejected(vec!["the fingerprint has problems (see the report)".to_string()]));
         }
         let rendered = fingerprint.file.render();
-        let path = self.config.fingerprint_path();
+        let path = self.store.fingerprint();
         let changed = Files::read_optional(&path)?.as_deref() != Some(rendered.as_bytes());
         self.store.create()?;
         Files::write_atomic(&path, rendered.as_bytes(), Store::FILE_MODE)?;
@@ -399,7 +434,14 @@ impl Engine {
             self.write_security_patch(patch)?;
         }
         let sha256 = Files::sha256(rendered.as_bytes());
-        self.update_state(|state| state.fingerprint = Some(InstalledFile { sha256: sha256.clone(), source, installed_at: Log::now() }))?;
+        self.update_state(|state| {
+            // As in `install_keybox`: the record describes the file as installed, and the same
+            // bytes again leave the record of the install that put them there.
+            let kept = !changed && state.fingerprint.as_ref().is_some_and(|installed| installed.sha256 == sha256);
+            if !kept {
+                state.fingerprint = Some(InstalledFile { sha256: sha256.clone(), source, installed_at: Log::now() });
+            }
+        })?;
         if changed {
             self.log.info(format!("installed a fingerprint of {}", report.fingerprint.as_deref().unwrap_or("an unknown build")));
         }
@@ -408,7 +450,7 @@ impl Engine {
 
     /// The installed fingerprint, if any.
     fn installed_fingerprint(&self) -> Result<Option<Fingerprint>, ReplayError> {
-        Ok(Files::read_optional(&self.config.fingerprint_path())?.map(|bytes| Fingerprint::parse(&String::from_utf8_lossy(&bytes))))
+        Ok(Files::read_optional(&self.store.fingerprint())?.map(|bytes| Fingerprint::parse(&String::from_utf8_lossy(&bytes))))
     }
 
     /// Writes the fingerprint to the `custom.pif.prop` of the PlayIntegrityFork module, if it
@@ -513,8 +555,8 @@ impl Engine {
         Ok(document.keys().filter_map(|key| key.certificates.first().map(|certificate| certificate.der.clone())).collect())
     }
 
-    fn persisted_keys(&self) -> Result<Vec<PersistedKey>, ReplayError> {
-        PersistedKey::list(&self.layout.tricky_store().join(PersistedKey::DIRECTORY))
+    fn persisted_keys(&mut self) -> Result<Vec<PersistedKey>, ReplayError> {
+        PersistedKey::list(&self.layout.tricky_store().join(PersistedKey::DIRECTORY), &mut self.log)
     }
 
     /// The patch that `security_patch.txt` sets for every application, when the file is in the
@@ -544,7 +586,7 @@ impl Engine {
     ///
     /// Without a keybox, no key is outdated: there is nothing to compare with, and a key made
     /// again would not be attested either.
-    pub fn outdated_keys(&self, removal: &KeyRemovalSettings, status: Option<&StatusList>) -> Result<Vec<OutdatedKey>, ReplayError> {
+    pub fn outdated_keys(&mut self, removal: &KeyRemovalSettings, status: Option<&StatusList>) -> Result<Vec<OutdatedKey>, ReplayError> {
         let signers = self.keybox_signers()?;
         if signers.is_empty() {
             return Ok(Vec::new());
@@ -587,8 +629,25 @@ impl Engine {
     }
 
     /// The outdated persisted keys that a repair with `removal` removes: the stale keys.
-    pub fn stale_keys(&self, removal: &KeyRemovalSettings, status: Option<&StatusList>) -> Result<Vec<OutdatedKey>, ReplayError> {
+    pub fn stale_keys(&mut self, removal: &KeyRemovalSettings, status: Option<&StatusList>) -> Result<Vec<OutdatedKey>, ReplayError> {
         Ok(self.outdated_keys(removal, status)?.into_iter().filter(|key| key.removed_by_repair).collect())
+    }
+
+    /// The target list that the removal of a stale key judges with, or `None` when `target.txt`
+    /// cannot be read. A list that cannot be read is not a list without targets: the removal goes
+    /// on — a key whose application cannot be told a target has its file removed alone, as the
+    /// only repair possible — but the warning says so, because the key of the device under the
+    /// alias is then kept, and the next `apply` tries again.
+    fn stale_key_targets(&mut self) -> Option<TargetList> {
+        match self.targets() {
+            Ok(targets) => targets,
+            Err(error) => {
+                self.log.warning(format!(
+                    "target.txt cannot be read, so no package counts as a target and the keys of the device under the aliases are kept: {error}"
+                ));
+                None
+            }
+        }
     }
 
     /// Removes the stale persisted keys (`stale_keys`), so that each application makes its key
@@ -614,7 +673,7 @@ impl Engine {
     /// the file alone is removed, as the only repair possible, and a warning says so.
     pub fn remove_stale_keys(&mut self, removal: &KeyRemovalSettings, status: Option<&StatusList>) -> Result<(usize, usize, usize), ReplayError> {
         let keystore = DeviceKeystore::new(self.layout.keystore_client());
-        let targets = self.targets().unwrap_or(None);
+        let targets = self.stale_key_targets();
         let (mut removed, mut kept, mut left) = (0, 0, 0);
         for outdated in self.outdated_keys(removal, status)? {
             if !outdated.removed_by_repair {
@@ -651,7 +710,7 @@ impl Engine {
             return Err(ReplayError::Rejected(vec![format!("uid {uid} has no outdated persisted key under the alias \"{alias}\"")]));
         }
         let keystore = DeviceKeystore::new(self.layout.keystore_client());
-        let targets = self.targets().unwrap_or(None);
+        let targets = self.stale_key_targets();
         let (mut removed, mut kept) = (0, 0);
         for outdated in matching {
             if self.remove_stale_key(&keystore, &outdated, targets.as_ref())? {
@@ -752,7 +811,7 @@ impl Engine {
     /// `end_background`, every background application as well (`refresh_play`).
     pub fn restart(&mut self, end_background: bool) -> Result<bool, ReplayError> {
         let daemon = KeystoreDaemon::new(&self.layout);
-        let restarted = if daemon.state().is_running() {
+        let restarted = if daemon.state()?.is_running() {
             daemon.restart(&mut self.log)?;
             true
         } else {
@@ -767,13 +826,19 @@ impl Engine {
     /// with `end_background` every background application, so that the other targets ask for
     /// their keys again. The system restarts them; a failure to end one is logged, not fatal.
     pub fn refresh_play(&mut self, end_background: bool) {
-        let processes = android::ProcessTable::list().unwrap_or_default();
-        for name in REFRESH_PROCESSES {
-            for process in processes.iter().filter(|process| process.name == name) {
-                if let Err(error) = process.kill() {
-                    self.log.warning(format!("cannot end {name} ({}): {error}", process.pid));
+        // A process table that cannot be listed is reported, not taken for an empty one: with an
+        // empty table nothing would be ended, and the refresh would silently do nothing.
+        match android::ProcessTable::list() {
+            Ok(processes) => {
+                for name in REFRESH_PROCESSES {
+                    for process in processes.iter().filter(|process| process.name == name) {
+                        if let Err(error) = process.kill() {
+                            self.log.warning(format!("cannot end {name} ({}): {error}", process.pid));
+                        }
+                    }
                 }
             }
+            Err(error) => self.log.warning(format!("the processes cannot be listed, so the Play processes are not ended: {error}")),
         }
         if end_background && let Err(error) = ActivityManager::kill_background() {
             self.log.warning(format!("cannot end the background processes: {error}"));
@@ -878,7 +943,7 @@ impl Engine {
 
     /// Installs a module zip of `component` with the root manager. The module takes effect at
     /// the next boot.
-    pub fn install_module(&mut self, component: Component, zip: &str) -> Result<String, ReplayError> {
+    pub fn install_module(&mut self, component: Component, zip: &OsStr) -> Result<String, ReplayError> {
         let manager = RootManager::single(&self.layout)?;
         self.log.info(format!("installing {} with {manager:?}", component.module_name()));
         manager.install_module(&self.layout, zip)
@@ -910,8 +975,10 @@ impl Engine {
     /// Runs the package watcher (`PackageWatcher`) for the application `package` until the
     /// application is uninstalled or the boot hook is removed: once the system has booted, it
     /// rebuilds `target.txt` with the saved settings, then again after every change of the
-    /// package list. A rebuild that fails is logged and the watcher goes on; the next change,
-    /// or the next refresh of the application, tries again.
+    /// package list. A round that fails — a rebuild, the watch of the package list, or the
+    /// removal of the hook — is logged and the watcher goes on; when the watch ends, because
+    /// its directory was removed or moved, the watcher starts it again. The next change, or the
+    /// next refresh of the application, tries again.
     pub fn watch(&mut self, package: &str, watcher: &PackageWatcher) -> Result<WatchReport, ReplayError> {
         Engine::require_root()?;
         let Some(_lock) = watcher.lock()? else {
@@ -922,17 +989,45 @@ impl Engine {
             std::thread::sleep(watcher.boot_poll);
         }
         let list = self.layout.packages_list();
-        let mut watch = android::FileWatch::new(&list).map_err(|error| ReplayError::io_at("watch", &list, error))?;
-        self.log.info(format!("watching {} for installed and removed applications", self.layout.device_path(&list).display()));
         loop {
-            if let Some(report) = self.watch_step(package)? {
-                return Ok(report);
+            // The watch is started again after it ended, because without one no change of the
+            // package list is seen at all and `target.txt` would stay as it is until the next
+            // boot. The pause keeps the watcher from trying without end while it stays broken.
+            let mut watch = loop {
+                match android::FileWatch::new(&list) {
+                    Ok(watch) => break watch,
+                    Err(error) => {
+                        self.log.warning(format!(
+                            "cannot watch {} for installed and removed applications; the watcher goes on and tries again: {error}",
+                            self.layout.device_path(&list).display()
+                        ));
+                        // The lines were written to the log file; keeping them would grow without bound.
+                        self.log.lines.clear();
+                        std::thread::sleep(watcher.settle);
+                    }
+                }
+            };
+            self.log.info(format!("watching {} for installed and removed applications", self.layout.device_path(&list).display()));
+            loop {
+                match self.watch_step(package) {
+                    Ok(Some(report)) => return Ok(report),
+                    Ok(None) => {}
+                    Err(error) => self.log.warning(format!("one round of the package watcher failed; the watcher goes on: {error}")),
+                }
+                // The lines were written to the log file; keeping them would grow without bound.
+                self.log.lines.clear();
+                if let Err(error) = watch.wait() {
+                    self.log
+                        .warning(format!("the watch of {} ended; the watcher goes on and watches it again: {error}", self.layout.device_path(&list).display()));
+                    std::thread::sleep(watcher.settle);
+                    break;
+                }
+                std::thread::sleep(watcher.settle);
+                if let Err(error) = watch.take_pending() {
+                    self.log
+                        .warning(format!("the pending events of {} cannot be read and count as no change: {error}", self.layout.device_path(&list).display()));
+                }
             }
-            // The lines were written to the log file; keeping them would grow without bound.
-            self.log.lines.clear();
-            watch.wait().map_err(|error| ReplayError::io_at("watch", &list, error))?;
-            std::thread::sleep(watcher.settle);
-            watch.take_pending().map_err(|error| ReplayError::io_at("watch", &list, error))?;
         }
     }
 
@@ -991,8 +1086,20 @@ impl Engine {
             .readable(Files::read_optional(&self.config.security_patch()), "security_patch.txt")
             .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string());
         let targets = self.readable(self.targets(), "target.txt");
-        let persisted_keys = self.persisted_keys().map(|keys| keys.len()).unwrap_or(0);
-        let daemon = KeystoreDaemon::new(&self.layout).state();
+        let persisted_keys = match self.persisted_keys() {
+            Ok(keys) => keys.len(),
+            Err(error) => {
+                self.log.warning(format!("the persisted keys cannot be listed: {error}"));
+                0
+            }
+        };
+        let daemon = match KeystoreDaemon::new(&self.layout).state() {
+            Ok(daemon) => daemon,
+            Err(error) => {
+                self.log.warning(format!("the keystore daemon cannot be checked: {error}"));
+                DaemonState::default()
+            }
+        };
         let boot_hook = BootHook::current(&self.layout);
         let state = self.store.state(&mut self.log);
         let settings = self.store.settings().unwrap_or_else(|error| {
@@ -1000,7 +1107,13 @@ impl Engine {
             Settings::default()
         });
         let key_status = self.key_status_list(status_json);
-        let outdated_keys = self.outdated_keys(&settings.key_removal, key_status.as_ref()).unwrap_or_default();
+        let outdated_keys = match self.outdated_keys(&settings.key_removal, key_status.as_ref()) {
+            Ok(keys) => keys,
+            Err(error) => {
+                self.log.warning(format!("the outdated persisted keys cannot be judged: {error}"));
+                Vec::new()
+            }
+        };
         let spoof = settings.spoof_flags(Engine::sdk()).values.iter().map(|(flag, value)| (flag.key().to_string(), *value)).collect();
         let missing_capabilities = Engine::missing_capabilities().unwrap_or_default().iter().map(Capability::to_string).collect();
         let strong_ready = components.iter().all(ComponentState::is_ready)

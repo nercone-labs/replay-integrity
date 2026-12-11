@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use keybox::{KeyAlgorithm, KeyboxDocument};
 use replay_integrity::{
     ApplyMode, BootHook, BootReport, Conflicts, Declined, Engine, Files, Fingerprint, FingerprintProblem, KeyCategory, KeyProblem, KeyRemoval,
-    KeyRemovalSettings, KeyVerdict, KeyboxPolicy, KeyboxVerdict, KeystoreConfig, Layout, Log, Module, OutdatedReason, PackageWatcher, PatchDate, PersistedKey,
-    Settings, SpoofFlag, SpoofFlags, Target, TargetList, TargetMode, TargetScope, WatchReport,
+    KeyRemovalSettings, KeyVerdict, KeyboxPolicy, KeyboxVerdict, KeystoreConfig, Layout, Log, LogLevel, Module, OutdatedReason, PackageWatcher, PatchDate,
+    PersistedKey, Settings, SpoofFlag, SpoofFlags, Target, TargetList, TargetMode, TargetScope, WatchReport,
 };
 
 const TEST_KEYBOX: &str = include_str!("../../keybox/tests/fixtures/test-keybox.xml");
@@ -148,6 +148,37 @@ fn a_fresh_keybox_is_installed_and_the_previous_one_kept() {
     assert_eq!(fs::read_to_string(layout.store().join("previous-keybox.xml")).unwrap(), "old keybox");
     // Installing the same keybox again reports no change.
     assert!(!engine.install_keybox(TEST_KEYBOX.as_bytes(), None, None, KeyboxPolicy::Replace, false).unwrap().changed);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The record of an installed file names the install that put the file there: an install of the
+/// bytes that are already there keeps it, and only a new file, a missing record, or a record of
+/// another file is written over.
+#[test]
+fn installing_the_same_keybox_again_keeps_the_record_of_the_first_install() {
+    let root = temporary_root();
+    let layout = Layout::new(&root);
+    let mut engine = Engine::new(layout.clone());
+    engine.install_keybox(TEST_KEYBOX.as_bytes(), Some("first".to_string()), None, KeyboxPolicy::Replace, false).unwrap();
+    let first = engine.store.state(&mut engine.log).keybox.expect("the install records the keybox");
+    assert_eq!(first.source.as_deref(), Some("first"));
+    // The same bytes again, from another source: the record names the first install.
+    engine.install_keybox(TEST_KEYBOX.as_bytes(), Some("second".to_string()), None, KeyboxPolicy::Replace, false).unwrap();
+    assert_eq!(engine.store.state(&mut engine.log).keybox, Some(first.clone()));
+    // A record of another file is written over, even when the bytes are the ones installed.
+    let mut state = engine.store.state(&mut engine.log);
+    state.keybox.as_mut().unwrap().sha256 = "0".repeat(64);
+    engine.store.save(&state).unwrap();
+    engine.install_keybox(TEST_KEYBOX.as_bytes(), None, None, KeyboxPolicy::Replace, false).unwrap();
+    let rewritten = engine.store.state(&mut engine.log).keybox.unwrap();
+    assert_eq!(rewritten.sha256, first.sha256);
+    assert_eq!(rewritten.source, None);
+    // The file gone, the same bytes are a new install and get their own record.
+    fs::remove_file(layout.tricky_store().join("keybox.xml")).unwrap();
+    engine.install_keybox(TEST_KEYBOX.as_bytes(), Some("third".to_string()), None, KeyboxPolicy::Replace, false).unwrap();
+    let third = engine.store.state(&mut engine.log).keybox.unwrap();
+    assert_eq!(third.source.as_deref(), Some("third"));
+    assert_eq!(third.sha256, first.sha256);
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -552,6 +583,31 @@ fn a_json_fingerprint_is_installed_in_the_prop_format() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// As for the keybox: the record of the installed fingerprint names the install that put it
+/// there, and an install of the bytes that are already there keeps it.
+#[test]
+fn installing_the_same_fingerprint_again_keeps_the_record_of_the_first_install() {
+    let root = temporary_root();
+    let layout = Layout::new(&root);
+    fs::create_dir_all(layout.modules().join("playintegrityfix")).unwrap();
+    let mut engine = Engine::new(layout.clone());
+    let text = "FINGERPRINT=google/bluejay_beta/bluejay:CANARY/ZP11.000000.000/12345678:user/release-keys\n\
+                MANUFACTURER=Google\nMODEL=Pixel 6a\nBRAND=google\nPRODUCT=bluejay_beta\nDEVICE=bluejay\n\
+                SECURITY_PATCH=2026-11-05\n# Estimated Expiry: 2099-01-01\n";
+    engine.install_fingerprint(text.as_bytes(), Some("first".to_string()), &Settings::default()).unwrap();
+    let first = engine.store.state(&mut engine.log).fingerprint.expect("the install records the fingerprint");
+    assert_eq!(first.source.as_deref(), Some("first"));
+    engine.install_fingerprint(text.as_bytes(), Some("second".to_string()), &Settings::default()).unwrap();
+    assert_eq!(engine.store.state(&mut engine.log).fingerprint, Some(first.clone()));
+    // The file gone, the same bytes are a new install and get their own record.
+    fs::remove_file(layout.store().join("fingerprint.prop")).unwrap();
+    engine.install_fingerprint(text.as_bytes(), Some("third".to_string()), &Settings::default()).unwrap();
+    let third = engine.store.state(&mut engine.log).fingerprint.unwrap();
+    assert_eq!(third.source.as_deref(), Some("third"));
+    assert_eq!(third.sha256, first.sha256);
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn unchanged_files_are_not_written_again() {
     let root = temporary_root();
@@ -667,6 +723,24 @@ fn the_log_file_is_rotated_while_it_is_written() {
     // The file never grows much past the limit; the older lines are in `.old`.
     assert!(fs::metadata(&path).unwrap().len() <= Log::MAX_FILE_SIZE + 2048);
     assert!(root.join("replay.log.old").is_file());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_log_that_cannot_rotate_warns_once() {
+    let root = temporary_root();
+    let path = root.join("replay.log");
+    // The move of an oversized log is refused while `.old` is a directory, and the log then grows
+    // with every line.
+    fs::create_dir(root.join("replay.log.old")).unwrap();
+    fs::write(&path, "x".repeat(Log::MAX_FILE_SIZE as usize + 1)).unwrap();
+    let mut log = Log::new(Some(path));
+    log.info("one");
+    log.info("two");
+    // The warning says the log grows without bound, and only once: a warning before every line
+    // would bury every other line.
+    assert_eq!(log.lines.iter().filter(|line| line.level == LogLevel::Warning).count(), 1);
+    assert!(log.lines.iter().any(|line| line.message.contains("grows without bound")));
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -831,6 +905,25 @@ fn a_stale_key_is_removed_without_a_keystore_client() {
 }
 
 #[test]
+fn a_target_list_that_cannot_be_read_is_reported_not_taken_for_an_empty_one() {
+    // A directory at the path of `target.txt` cannot be read, which is not "no target list": the
+    // key is removed with its file alone, and the warning says that no package counts as a target,
+    // so the key of the device under the alias is kept.
+    let (root, layout, key) = root_with_a_stale_key(b"integrity.api.key.alias");
+    fs::remove_file(layout.tricky_store().join("target.txt")).unwrap();
+    fs::create_dir(layout.tricky_store().join("target.txt")).unwrap();
+    let mut engine = Engine::new(layout);
+    let (removed, kept) = engine.remove_key(10_140, "integrity.api.key.alias", None).unwrap();
+    assert_eq!((removed, kept), (1, 0));
+    assert!(!key.exists(), "the file of the stale key is removed");
+    assert!(
+        engine.log.lines.iter().any(|line| line.level == LogLevel::Warning && line.message.contains("target.txt cannot be read")),
+        "the unreadable target list is reported"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn an_alias_that_is_not_read_exactly_is_not_given_to_the_keystore() {
     // Modified UTF-8 encodes NUL as C0 80, which is not UTF-8: the alias read is not the key's.
     let (root, layout, key) = root_with_a_stale_key(b"key\xC0\x80name");
@@ -921,7 +1014,7 @@ fn root_with_attested_keys(keybox: bool, security_patch: Option<&str>, keys: &[(
     (root, layout, paths)
 }
 
-fn stale_paths(engine: &Engine) -> Vec<PathBuf> {
+fn stale_paths(engine: &mut Engine) -> Vec<PathBuf> {
     engine.stale_keys(&KeyRemovalSettings::default(), None).unwrap().into_iter().map(|outdated| outdated.key.path).collect()
 }
 
@@ -978,7 +1071,7 @@ fn an_integrity_key_that_attests_another_patch_is_stale() {
     for date in ["2026-11-05", "2026-10-01"] {
         let (root, layout, keys) = root_with_attested_keys(true, Some(&security_patch(date)), &leaves);
         let mut engine = Engine::new(layout.clone());
-        assert_eq!(stale_paths(&engine), keys[..2], "{date}");
+        assert_eq!(stale_paths(&mut engine), keys[..2], "{date}");
         let report = engine.apply(&Settings::default(), ApplyMode::EarlyBoot, None).unwrap();
         assert_eq!((report.stale_keys_removed, report.stale_keys_kept), (2, 0), "{date}");
         assert!(!keys[0].exists() && !keys[1].exists(), "{date}");
@@ -999,7 +1092,7 @@ fn apply_compares_the_keys_with_the_patch_of_the_installed_fingerprint() {
     // A module script writes the previous patch back: apply writes the fingerprint's again
     // before it compares the keys.
     fs::write(layout.tricky_store().join("security_patch.txt"), security_patch("2026-10-05")).unwrap();
-    assert!(stale_paths(&engine).is_empty());
+    assert!(stale_paths(&mut engine).is_empty());
     let report = engine.apply(&Settings::default(), ApplyMode::EarlyBoot, None).unwrap();
     assert_eq!(report.security_patch.as_deref(), Some("2026-11-05"));
     assert_eq!((report.stale_keys_removed, report.stale_keys_kept), (1, 0));
@@ -1012,7 +1105,7 @@ fn an_integrity_key_that_attests_the_configured_patch_is_kept() {
     let (root, layout, keys) =
         root_with_attested_keys(true, Some(&security_patch("2026-10-05")), &[(PLAY_KEY_2026_10_05, INTEGRITY), (PLAY_KEY_2026_10, INTEGRITY)]);
     let mut engine = Engine::new(layout.clone());
-    assert!(stale_paths(&engine).is_empty());
+    assert!(stale_paths(&mut engine).is_empty());
     let report = engine.apply(&Settings::default(), ApplyMode::EarlyBoot, None).unwrap();
     assert_eq!((report.stale_keys_removed, report.stale_keys_kept), (0, 0));
     assert!(keys.iter().all(|key| key.exists()));
@@ -1025,8 +1118,8 @@ fn keys_are_not_judged_by_a_patch_the_engine_cannot_resolve() {
     let cases = [(true, Some("system=prop\nvendor=prop\nboot=prop\n")), (true, None), (false, Some(newer.as_str()))];
     for (keybox, contents) in cases {
         let (root, layout, keys) = root_with_attested_keys(keybox, contents, &[(PLAY_KEY_2026_10_05, INTEGRITY)]);
-        let engine = Engine::new(layout.clone());
-        assert!(stale_paths(&engine).is_empty(), "keybox={keybox} {contents:?}");
+        let mut engine = Engine::new(layout.clone());
+        assert!(stale_paths(&mut engine).is_empty(), "keybox={keybox} {contents:?}");
         assert!(keys[0].exists());
         let _ = fs::remove_dir_all(&root);
     }
@@ -1171,7 +1264,7 @@ fn the_category_of_a_key_follows_its_packages_and_alias() {
 #[test]
 fn an_outdated_key_is_reported_as_the_application_reads_it() {
     let (root, layout, _) = root_with_keys(TEST_KEYBOX, &[PLAY_STORE], &keys_of_an_old_keybox()[..1]);
-    let engine = Engine::new(layout.clone());
+    let mut engine = Engine::new(layout.clone());
     let outdated = engine.outdated_keys(&KeyRemovalSettings::default(), None).unwrap();
     let json = serde_json::to_value(&outdated[0]).unwrap();
     assert_eq!(
