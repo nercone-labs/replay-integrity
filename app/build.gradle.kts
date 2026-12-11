@@ -44,6 +44,7 @@ abstract class CargoBuild : DefaultTask() {
 android {
     namespace = "dev.nercone.replayintegrity"
     compileSdk = 37
+    compileSdkMinor = 1
     ndkVersion = "30.0.16248370"
 
     defaultConfig {
