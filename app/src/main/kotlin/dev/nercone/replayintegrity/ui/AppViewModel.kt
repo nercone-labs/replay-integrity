@@ -20,6 +20,7 @@ import dev.nercone.replayintegrity.engine.OutdatedKey
 import dev.nercone.replayintegrity.engine.StatusReport
 import dev.nercone.replayintegrity.net.Downloader
 import dev.nercone.replayintegrity.privilege.PrivilegeChoice
+import dev.nercone.replayintegrity.privilege.PrivilegeStatus
 import dev.nercone.replayintegrity.privilege.PrivilegeSelection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -181,9 +182,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun recheck() = run(Operation.CHECKING) { check(interactive = true) }
 
+    /**
+     * Asks for the Shizuku permission because the user chose to grant it. A dialog closed without
+     * granting is remembered as declined, as one the application asked for on its own is, so
+     * that the next start does not ask again by itself.
+     */
     fun grantShizuku() = run(Operation.CHECKING) {
-        replay.settings.update { it.copy(permissionDeclined = false) }
-        replay.shizuku.requestPermission()
+        val status = replay.shizuku.requestPermission()
+        replay.settings.update { it.copy(permissionDeclined = status == PrivilegeStatus.PermissionRequired) }
         check()
     }
 

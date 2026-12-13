@@ -1,8 +1,11 @@
 package dev.nercone.replayintegrity.ui
 
 import dev.nercone.replayintegrity.config.Settings
+import dev.nercone.replayintegrity.engine.DaemonState
 import dev.nercone.replayintegrity.engine.EngineException
 import dev.nercone.replayintegrity.engine.EngineSettings
+import dev.nercone.replayintegrity.engine.FingerprintReport
+import dev.nercone.replayintegrity.engine.KeyboxVerdict
 import dev.nercone.replayintegrity.engine.StatusReport
 import dev.nercone.replayintegrity.engine.TargetScope
 import dev.nercone.replayintegrity.privilege.CommandResult
@@ -59,15 +62,44 @@ class ConditionTest {
         assertEquals(HomeScreen.Condition.CHECKING, condition(UiState(ready = true, privilege = available)))
     }
 
+    /** A status with every piece in place and nothing the checklist warns about. */
+    val complete = StatusReport(
+        strongReady = true,
+        keybox = KeyboxVerdict(revocationChecked = true),
+        integrity = FingerprintReport(),
+        daemon = DaemonState(daemons = listOf(1L)),
+    )
+
     @Test
     fun theStatusDecidesBetweenReadyAttentionAndNotSetUp() {
-        val ready = UiState(ready = true, privilege = available, status = StatusReport(strongReady = true))
-        val notReady = UiState(ready = true, privilege = available, status = StatusReport(strongReady = false))
-        val restricted = UiState(ready = true, privilege = available, status = StatusReport(strongReady = true, missingCapabilities = listOf("CAP_KILL")))
+        val ready = UiState(ready = true, privilege = available, status = complete)
+        val notReady = UiState(ready = true, privilege = available, status = complete.copy(strongReady = false))
+        val restricted = UiState(ready = true, privilege = available, status = complete.copy(missingCapabilities = listOf("CAP_KILL")))
         assertEquals(HomeScreen.Condition.READY, condition(ready))
         assertEquals(HomeScreen.Condition.ATTENTION, condition(notReady))
         assertEquals(HomeScreen.Condition.NOT_SET_UP, condition(notReady, Settings.Values(applied = false)))
         assertEquals(HomeScreen.Condition.RESTRICTED, condition(restricted))
+    }
+
+    @Test
+    fun aDeviceNeverSetUpIsNotReadyWhateverIsInPlace() {
+        // Nothing keeps the pieces valid until the application has applied its configuration.
+        val ready = UiState(ready = true, privilege = available, status = complete)
+        assertEquals(HomeScreen.Condition.NOT_SET_UP, condition(ready, Settings.Values(applied = false)))
+    }
+
+    @Test
+    fun everyWarningOfTheChecklistTurnsReadyIntoCaution() {
+        val warnings = listOf(
+            complete.copy(keybox = KeyboxVerdict(revocationChecked = false)),
+            complete.copy(integrity = null),
+            complete.copy(daemon = DaemonState()),
+        )
+        for (status in warnings) {
+            assertEquals(status.toString(), HomeScreen.Condition.CAUTION, condition(UiState(ready = true, privilege = available, status = status)))
+        }
+        assertEquals(Widgets.Mood.NEUTRAL, HomeScreen.mood(HomeScreen.Condition.CAUTION))
+        assertEquals(Widgets.Mood.GOOD, HomeScreen.mood(HomeScreen.Condition.READY))
     }
 
     @Test

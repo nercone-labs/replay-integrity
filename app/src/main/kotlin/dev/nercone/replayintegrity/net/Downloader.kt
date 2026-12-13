@@ -11,6 +11,7 @@ import java.util.zip.ZipInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -92,6 +93,11 @@ class Downloader {
         val deadline = System.nanoTime() + TOTAL_TIMEOUT_MILLIS * 1_000_000
         var current = url
         repeat(MAX_REDIRECTS + 1) {
+            // Checked before every request: a disconnect before the connection is made does
+            // nothing, so a redirect followed after the deadline, or after the caller was
+            // cancelled, would run with the timeouts of a single read only.
+            ensureActive()
+            if (System.nanoTime() - deadline >= 0) throw IOException("$url did not finish within ${TOTAL_TIMEOUT_MILLIS / 1000} seconds")
             val connection = (URL(current).openConnection() as HttpURLConnection).apply {
                 connectTimeout = CONNECT_TIMEOUT_MILLIS
                 readTimeout = READ_TIMEOUT_MILLIS

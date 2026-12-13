@@ -1,6 +1,7 @@
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::PathBuf;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -36,7 +37,10 @@ pub struct LogLine {
 /// The engine log: lines are kept for the command's report and appended to a file,
 /// which is rotated to `<file>.old` when it exceeds `Log::MAX_FILE_SIZE`. The size is checked
 /// before every line, so that a command that runs for a long time cannot grow the file without
-/// bound; a move that fails is warned about once and tried again before the next line.
+/// bound; a move that fails is warned about once and tried again before every next line.
+/// Several processes may write one file (the package watcher and a command of the application):
+/// the move is made under a lock of the file, and only while the path still names the file that
+/// was measured, so that two of them never move one generation over the other.
 pub struct Log {
     file: Option<PathBuf>,
     pub lines: Vec<LogLine>,
@@ -53,8 +57,26 @@ impl Log {
     }
 
     /// Moves the file to `<file>.old` when it exceeds `Log::MAX_FILE_SIZE`.
-    fn rotate(path: &std::path::Path) -> std::io::Result<()> {
-        if fs::metadata(path).is_ok_and(|metadata| metadata.len() > Log::MAX_FILE_SIZE) { fs::rename(path, path.with_extension("log.old")) } else { Ok(()) }
+    fn rotate(path: &Path) -> io::Result<()> {
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if file.metadata()?.len() <= Log::MAX_FILE_SIZE {
+            return Ok(());
+        }
+        // The lock is released when `file` is closed.
+        file.lock()?;
+        // Another writer may have moved the file while this one waited for the lock: the path
+        // then names a new file, which must not be moved over the generation just moved.
+        let held = file.metadata()?;
+        match fs::metadata(path) {
+            Ok(current) if current.dev() == held.dev() && current.ino() == held.ino() => fs::rename(path, path.with_extension("log.old")),
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn now() -> u64 {
@@ -63,13 +85,18 @@ impl Log {
 
     pub fn write(&mut self, level: LogLevel, message: impl Into<String>) {
         let line = LogLine { time: Log::now(), level, message: message.into() };
-        // A move that fails leaves the file over its size, and it then grows with every line;
-        // the warning says so once, because the file cannot hold them all.
-        let failed_move = match (&self.file, self.rotation_warned) {
-            (Some(path), false) => Log::rotate(path)
-                .err()
-                .map(|error| format!("the log cannot be moved to {} and grows without bound: {error}", path.with_extension("log.old").display())),
-            _ => None,
+        // A move that fails leaves the file over its size, and it then grows with every line
+        // until a move succeeds; the warning says so once, because the file cannot hold them all.
+        let failed_move = match &self.file {
+            Some(path) => match Log::rotate(path) {
+                Ok(()) => {
+                    self.rotation_warned = false;
+                    None
+                }
+                Err(_) if self.rotation_warned => None,
+                Err(error) => Some(format!("the log cannot be moved to {} and grows until it can be: {error}", path.with_extension("log.old").display())),
+            },
+            None => None,
         };
         if let Some(warning) = failed_move {
             self.rotation_warned = true;

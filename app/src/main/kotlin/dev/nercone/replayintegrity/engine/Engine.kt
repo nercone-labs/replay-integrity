@@ -106,12 +106,23 @@ class Engine(val context: Context) {
         listOf("--settings", write(SETTINGS, json.encodeToString(EngineSettings.serializer(), settings).toByteArray()).absolutePath)
 
     /** Writes `bytes` to a file named `name` that the engine can read, replacing it whole. */
-    suspend fun write(name: String, bytes: ByteArray): File = withContext(Dispatchers.IO) {
+    suspend fun write(name: String, bytes: ByteArray): File = write(name) { it.write(bytes) }
+
+    /**
+     * Writes the file `name` with `fill`, which streams into it, so that a large file is never
+     * held in memory whole. The file appears whole or not at all: it is written under another
+     * name first, which is removed when `fill` fails.
+     */
+    suspend fun write(name: String, fill: (java.io.OutputStream) -> Unit): File = withContext(Dispatchers.IO) {
         val directory = directory()
         val file = File(directory, name)
         val temporary = File(directory, "$name.tmp")
-        temporary.writeBytes(bytes)
-        if (!temporary.renameTo(file)) throw java.io.IOException("cannot write $file")
+        try {
+            temporary.outputStream().use(fill)
+            if (!temporary.renameTo(file)) throw java.io.IOException("cannot write $file")
+        } finally {
+            temporary.delete()
+        }
         file
     }
 

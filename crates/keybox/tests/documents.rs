@@ -237,3 +237,53 @@ fn elements_nested_without_bound_are_refused_instead_of_overflowing_the_stack() 
     // Deep enough to overflow the stack when the tree is dropped, were it built.
     assert!(matches!(KeyboxDocument::parse(&nested(1_000_000)), Err(KeyboxError::Syntax(_))));
 }
+
+#[test]
+fn what_xml_does_not_allow_is_not_well_formed() {
+    // Each of these breaks a well-formedness rule of XML 1.0, which a strict parser (the
+    // keystore daemon's) refuses, so a keybox written this way holds no key for it.
+    use keybox::Node;
+    let refused = [
+        // 2.3 AttValue: [^<&"] — a raw < in an attribute value.
+        r#"<a b="<"/>"#,
+        // 3.1: a reference is content of an element, not of the document.
+        "&amp;<a/>",
+        // 2.8: the XML declaration comes first, without even white space before it.
+        " <?xml version=\"1.0\"?><a/>",
+        "<a/><?xml version=\"1.0\"?>",
+        // 2.2 Char: C0 controls other than tab, line feed and carriage return.
+        "<a>\u{1}</a>",
+        "<a b=\"\u{8}\"/>",
+        "<a>\u{fffe}</a>",
+        // 4.1 WFC Legal Character: a character reference must name a Char too.
+        "<a>&#1;</a>",
+        "<a>&#xFFFF;</a>",
+        // 2.3 Name: a name does not begin with a digit, '-' or '.'.
+        "<1a/>",
+        "<a -b=\"c\"/>",
+    ];
+    for source in refused {
+        assert!(matches!(Node::parse(source), Err(KeyboxError::Syntax(_))), "{source:?} was accepted");
+    }
+    let accepted = [
+        "<?xml version=\"1.0\"?><a/>",
+        "\u{feff}<?xml version=\"1.0\"?><a/>",
+        "<a b=\"&lt;&#x9;\">&#xA;\t\r\n</a>",
+        "<_a-b.c:d\u{b7}1 e=\"f\"/>",
+        "<鍵 値=\"x\"/>",
+    ];
+    for source in accepted {
+        assert!(Node::parse(source).is_ok(), "{source:?} was refused");
+    }
+}
+
+#[test]
+fn a_keybox_with_a_raw_less_than_in_an_attribute_is_read_with_a_defect() {
+    // A mirror's keybox whose DeviceID holds a raw <: the keys are recovered, and the defect
+    // makes the engine write the keybox again before a strict parser has to read it.
+    let broken = TEST_KEYBOX.replacen("DeviceID=\"", "DeviceID=\"<", 1);
+    assert_ne!(broken, TEST_KEYBOX);
+    let document = KeyboxDocument::read(&broken).unwrap();
+    assert!(document.defect.is_some());
+    assert_eq!(key_material(&document), key_material(&KeyboxDocument::read(TEST_KEYBOX).unwrap()));
+}

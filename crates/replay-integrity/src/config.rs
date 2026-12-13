@@ -18,6 +18,8 @@ impl KeystoreConfig {
     pub const CUSTOM_PIF: &'static str = "custom.pif.prop";
     pub const KEYBOX_MODE: u32 = 0o600;
     pub const CONFIG_MODE: u32 = 0o644;
+    /// The mode of the configuration directory of TEESimulator-RS when the engine creates it.
+    pub const DIRECTORY_MODE: u32 = 0o755;
 
     pub fn new(layout: &Layout) -> KeystoreConfig {
         KeystoreConfig { layout: layout.clone() }
@@ -36,7 +38,7 @@ impl KeystoreConfig {
     }
 
     /// The `custom.pif.prop` of the installed PlayIntegrityFork module, where its zygisk reads
-    /// the spoofed build; `None` when the module is not installed.
+    /// the spoofed build. The file is in the module's directory, which may not exist.
     pub fn custom_pif(&self) -> PathBuf {
         self.layout.modules().join(Component::Integrity.module_id()).join(KeystoreConfig::CUSTOM_PIF)
     }

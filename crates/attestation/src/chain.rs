@@ -83,7 +83,12 @@ impl Chain {
     }
 
     /// The earliest end of a validity period in the chain: when the chain stops being valid.
+    /// `None` for a chain whose validity periods are not checked (`requires_validity`), which
+    /// does not stop being valid when its certificates expire.
     pub fn expires(&self) -> Option<Time> {
+        if !self.requires_validity() {
+            return None;
+        }
         self.certificates.iter().map(|certificate| certificate.not_after).min()
     }
 

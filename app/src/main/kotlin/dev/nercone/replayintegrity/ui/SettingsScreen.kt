@@ -1,6 +1,7 @@
 package dev.nercone.replayintegrity.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -47,8 +49,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.nercone.replayintegrity.R
 import dev.nercone.replayintegrity.config.Protection
 import dev.nercone.replayintegrity.config.Settings
@@ -106,7 +110,7 @@ object SettingsScreen {
         val pages = listOf(
             Triple(Page.PROTECTION, Icons.Default.Shield, protection?.let { Labels.protection(it) } ?: stringResource(R.string.protection_custom_short)),
             Triple(Page.REFRESH, Icons.Default.Sync, listOf(
-                if (settings.refreshHours == 0) stringResource(R.string.refresh_off) else stringResource(R.string.refresh_every, settings.refreshHours),
+                if (settings.refreshHours == 0) stringResource(R.string.refresh_off) else pluralStringResource(R.plurals.refresh_every, settings.refreshHours, settings.refreshHours),
                 Labels.keyboxReplacement(settings.keyboxReplacement),
             ).joinToString(" · ")),
             Triple(Page.SOURCES, Icons.Default.CloudDownload, pluralStringResource(R.plurals.keybox_sources, settings.keyboxSources.size, settings.keyboxSources.size)),
@@ -321,9 +325,14 @@ object SettingsScreen {
                             FilterChip(selected = format == option, onClick = { format = option }, label = { Text(Labels.keyboxFormat(option)) })
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // The whole row is the switch, so that a screen reader reads its label with it.
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(value = lenient, role = Role.Switch, onValueChange = { lenient = it }),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                         Text(stringResource(R.string.settings_keybox_lenient), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        Switch(lenient, { lenient = it })
+                        Switch(lenient, null)
                     }
                 }
             },
@@ -380,20 +389,40 @@ object SettingsScreen {
         }
     }
 
+    /**
+     * Whether failures are notified. The permission is read again whenever the screen returns,
+     * because the user may change it in the system settings; once it is denied there, only the
+     * system settings can grant it, so the denied state leads there.
+     */
     @Composable
     fun Notifications(settings: Settings.Values, model: AppViewModel) {
         val context = LocalContext.current
-        var granted by remember { mutableStateOf(context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) }
+        fun allowed() = context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        var granted by remember { mutableStateOf(allowed()) }
+        LifecycleResumeEffect(Unit) {
+            granted = allowed()
+            onPauseOrDispose {}
+        }
         val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
+        val denied = settings.notifyFailures && !granted
         Widgets.Section(null) {
             Widgets.SwitchItem(
-                0, 1,
+                0, if (denied) 2 else 1,
                 stringResource(R.string.settings_notify_failures),
-                stringResource(if (granted || !settings.notifyFailures) R.string.settings_notify_failures_help else R.string.settings_notify_denied),
+                stringResource(if (denied) R.string.settings_notify_denied else R.string.settings_notify_failures_help),
                 settings.notifyFailures,
             ) { enabled ->
                 model.configure { it.copy(notifyFailures = enabled) }
                 if (enabled && !granted) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (denied) {
+                Widgets.Item(1, 2, stringResource(R.string.settings_notify_open), stringResource(R.string.settings_notify_open_help), Icons.Default.Notifications) {
+                    context.startActivity(
+                        Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }
             }
         }
     }

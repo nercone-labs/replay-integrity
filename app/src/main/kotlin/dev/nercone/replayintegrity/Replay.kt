@@ -147,6 +147,10 @@ class Replay(val context: Context) {
         val problems = mutableListOf<String>()
         val log = mutableListOf<LogLine>()
         val status = statusList()
+        // Recorded before anything is installed: a refresh stopped after an install, or an apply
+        // that fails after it, leaves the restart to the next run, which is offered the same
+        // files and would otherwise see no change.
+        if (values.autoKeybox || values.autoFingerprint) settings.update { it.copy(restartPending = true) }
         val keybox = if (values.autoKeybox) refreshKeybox(privilege, values.orderedKeyboxSources(), values.keyboxPolicy(), status, problems, log) else null
         val fingerprint = if (values.autoFingerprint) {
             attempt("fingerprint", problems) {
@@ -160,7 +164,7 @@ class Replay(val context: Context) {
         // disruptive, so it is done only when there is a reason: an input changed, or this is
         // the first apply. A scheduled run on an unchanged device then re-applies quietly.
         val changed = keybox?.changed == true || fingerprint?.changed == true
-        val restart = values.restartOnChange && (changed || !values.applied)
+        val restart = values.restartOnChange && (changed || values.restartPending || !values.applied)
         val apply = try {
             engine.apply(privilege, values.engine(), restart, status).also { log += it.log }.value
         } catch (error: Exception) {
@@ -171,7 +175,7 @@ class Replay(val context: Context) {
             }
             throw error
         }
-        settings.update { it.copy(applied = true) }
+        settings.update { it.copy(applied = true, restartPending = false) }
         val hook = attempt("boot hook", problems) { synchronizeHook(privilege).also { log += it.log }.value }
         settings.update { it.copy(lastRefreshAt = System.currentTimeMillis(), lastRefreshProblems = problems) }
         Refreshed(keybox, fingerprint, apply, hook, problems, log)
@@ -197,6 +201,11 @@ class Replay(val context: Context) {
         problems: MutableList<String>,
         log: MutableList<LogLine>,
     ): InstallReport? {
+        // Without a source nothing is learned at all, which is a problem, not a clean refresh.
+        if (sources.isEmpty()) {
+            problems += "keybox: no keybox source is set"
+            return null
+        }
         val failures = mutableListOf<String>()
         var declined: InstallReport? = null
         for (source in sources) {
@@ -280,20 +289,25 @@ class Replay(val context: Context) {
     /** Disables the conflicting modules; they stop running at the next boot. */
     suspend fun disableConflicts(): EngineResult<List<Module>> = operations.withLock { engine.disableConflicts(privilege()) }
 
-    /** Copies a file the user chose into the engine directory, refusing files larger than `limit`. */
+    /**
+     * Copies a file the user chose into the engine directory, refusing files larger than `limit`.
+     * It is streamed to the file, so that a large module zip is never held in memory.
+     */
     suspend fun copy(uri: Uri, name: String, limit: Int): File = withContext(Dispatchers.IO) {
-        val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
-            val buffer = java.io.ByteArrayOutputStream()
-            val chunk = ByteArray(64 * 1024)
-            while (true) {
-                val read = input.read(chunk)
-                if (read < 0) break
-                if (buffer.size() + read > limit) throw IOException("the file is larger than ${limit / 1024 / 1024} MiB")
-                buffer.write(chunk, 0, read)
+        val input = context.contentResolver.openInputStream(uri) ?: throw IOException("the file cannot be opened")
+        input.use {
+            engine.write(name) { output ->
+                val chunk = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = input.read(chunk)
+                    if (read < 0) break
+                    total += read
+                    if (total > limit) throw IOException("the file is larger than ${limit / 1024 / 1024} MiB")
+                    output.write(chunk, 0, read)
+                }
             }
-            buffer.toByteArray()
-        } ?: throw IOException("the file cannot be opened")
-        engine.write(name, bytes)
+        }
     }
 
     /** Checks a keybox the user chose, without installing it. */
@@ -348,11 +362,27 @@ class Replay(val context: Context) {
         Unit
     }
 
+    /**
+     * Discards the downloaded keybox and the module zip that an operation left when the process
+     * ended in its middle: a keybox holds private keys, which are kept only where the keystore
+     * reads them. Under the lock of the operations, so that a running refresh keeps its files.
+     */
+    suspend fun discardLeftovers() = operations.withLock {
+        withContext(NonCancellable + Dispatchers.IO) {
+            for (name in listOf(KEYBOX, MODULE)) {
+                File(engine.directory(), name).delete()
+                File(engine.directory(), "$name.tmp").delete()
+            }
+        }
+    }
+
     private suspend fun installChecked(candidate: Candidate): Repaired {
         val privilege = privilege()
         val source = "file:${candidate.name}"
         val values = settings.values.value
         val status = statusList()
+        // As in a refresh: a failed apply leaves the restart that activates the file to the next one.
+        settings.update { it.copy(restartPending = true) }
         val installed = when (candidate) {
             is Candidate.Keybox -> engine.installKeybox(privilege, candidate.file, source, status, KeyboxPolicy.Replace, lenient = false)
             is Candidate.Fingerprint -> engine.installFingerprint(privilege, candidate.file, source, values.engine())
@@ -369,9 +399,9 @@ class Replay(val context: Context) {
         }
         // As in a refresh: the first apply restarts even when nothing changed, so that the file
         // takes effect at once.
-        val restart = values.restartOnChange && (installed.value.changed || !values.applied)
+        val restart = values.restartOnChange && (installed.value.changed || values.restartPending || !values.applied)
         val applied = engine.apply(privilege, values.engine(), restart, status)
-        settings.update { it.copy(applied = true) }
+        settings.update { it.copy(applied = true, restartPending = false) }
         return Repaired(applied.value, applied.value.daemonRestarted, installed.log + applied.log)
     }
 

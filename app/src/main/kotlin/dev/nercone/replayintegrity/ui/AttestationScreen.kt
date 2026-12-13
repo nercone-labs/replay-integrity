@@ -1,8 +1,6 @@
 package dev.nercone.replayintegrity.ui
 
 import android.content.ActivityNotFoundException
-import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -33,7 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.nercone.replayintegrity.R
@@ -106,7 +104,7 @@ object AttestationScreen {
                 }
             }
         }
-        state.candidate?.let { Candidate(it, onInstall = { model.install(it) }, onDismiss = model::dismissCandidate) }
+        state.candidate?.let { Candidate(it, idle, onInstall = { model.install(it) }, onDismiss = model::dismissCandidate) }
     }
 
     /**
@@ -275,7 +273,7 @@ object AttestationScreen {
 
     @Composable
     fun Modules(status: StatusReport?, idle: Boolean, onDisableConflicts: () -> Unit, onInstall: (Component) -> Unit) {
-        val context = LocalContext.current
+        val uriHandler = LocalUriHandler.current
         Column(verticalArrangement = Arrangement.spacedBy(Widgets.SPACING)) {
             Widgets.Section(stringResource(R.string.section_modules), stringResource(R.string.modules_help)) {
                 Component.entries.forEachIndexed { index, component ->
@@ -292,12 +290,7 @@ object AttestationScreen {
                                 Icon(Icons.Default.Unarchive, null, Modifier.padding(end = 8.dp))
                                 Text(stringResource(R.string.module_install))
                             }
-                            TextButton(onClick = {
-                                try {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Labels.moduleReleases(component))))
-                                } catch (_: ActivityNotFoundException) {
-                                }
-                            }) {
+                            TextButton(onClick = { Widgets.open(uriHandler, Labels.moduleReleases(component)) }) {
                                 Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.padding(end = 8.dp))
                                 Text(stringResource(R.string.module_releases))
                             }
@@ -338,9 +331,13 @@ object AttestationScreen {
         is Replay.Candidate.Fingerprint -> candidate.report.ok
     }
 
-    /** Shows what the engine found in a file the user chose, and asks whether to install it. */
+    /**
+     * Shows what the engine found in a file the user chose, and asks whether to install it. It
+     * can be installed only while an operation can run (`idle`): the install would fail without
+     * a privilege, and the chosen file would then have to be chosen again.
+     */
     @Composable
-    fun Candidate(candidate: Replay.Candidate, onInstall: () -> Unit, onDismiss: () -> Unit) {
+    fun Candidate(candidate: Replay.Candidate, idle: Boolean, onInstall: () -> Unit, onDismiss: () -> Unit) {
         val installable = installable(candidate)
         AlertDialog(
             onDismissRequest = onDismiss,
@@ -368,7 +365,7 @@ object AttestationScreen {
                     )
                 }
             },
-            confirmButton = { TextButton(onClick = onInstall, enabled = installable) { Text(stringResource(R.string.install)) } },
+            confirmButton = { TextButton(onClick = onInstall, enabled = installable && idle) { Text(stringResource(R.string.install)) } },
             dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
         )
     }

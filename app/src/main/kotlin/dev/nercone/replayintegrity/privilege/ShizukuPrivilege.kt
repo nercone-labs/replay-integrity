@@ -78,7 +78,7 @@ class ShizukuPrivilege(val context: Context) : Privilege {
      * answer is awaited until Shizuku stops, or for `PERMISSION_TIMEOUT_MILLIS` at most.
      */
     override suspend fun requestPermission(): PrivilegeStatus {
-        if (status() != PrivilegeStatus.PermissionRequired) return status()
+        status().let { if (it != PrivilegeStatus.PermissionRequired) return it }
         val answered = CompletableDeferred<Unit>()
         val answer = Shizuku.OnRequestPermissionResultListener { requestCode, _ -> if (requestCode == REQUEST_CODE) answered.complete(Unit) }
         val dead = Shizuku.OnBinderDeadListener { answered.complete(Unit) }
@@ -168,10 +168,15 @@ class ShizukuPrivilege(val context: Context) : Privilege {
         }
         var connected: ICommandService? = null
         try {
-            try {
-                Shizuku.bindUserService(arguments, connection)
-            } catch (error: RuntimeException) {
-                throw PrivilegeException("Shizuku stopped", error)
+            // On the main thread, where Shizuku walks its connections when it connects or dies:
+            // its collections of them are not synchronized, so a worker adding one at that moment
+            // would break the walk.
+            withContext(Dispatchers.Main) {
+                try {
+                    Shizuku.bindUserService(arguments, connection)
+                } catch (error: RuntimeException) {
+                    throw PrivilegeException("Shizuku stopped", error)
+                }
             }
             connected = withTimeoutOrNull(CONNECT_TIMEOUT_MILLIS) { bound.await() }
         } finally {

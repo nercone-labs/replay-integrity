@@ -45,9 +45,11 @@ impl PackageList {
         packages.iter().find(|entry| entry.name == package).map(|entry| entry.app_id)
     }
 
-    /// The UID of an application for a user (`UserHandle.getUid`).
+    /// The UID of an application for a user (`UserHandle.getUid`). Android caps the number of a
+    /// user far below the overflow; a larger one wraps, as the arithmetic of `UserHandle` does,
+    /// rather than panic.
     pub fn uid(user: u32, app_id: u32) -> u32 {
-        user * PackageList::PER_USER_RANGE + app_id % PackageList::PER_USER_RANGE
+        user.wrapping_mul(PackageList::PER_USER_RANGE).wrapping_add(app_id % PackageList::PER_USER_RANGE)
     }
 
     /// The application ID of a UID (`UserHandle.getAppId`).

@@ -1,4 +1,5 @@
 use std::ffi::OsStr;
+use std::path::Path;
 
 use android::{ActivityManager, Capability, DeviceKeystore, KeyDeletion, PackageList, PackageManager, ProcessCapabilities};
 use attestation::{StatusList, TrustAnchors};
@@ -364,7 +365,7 @@ impl Engine {
         });
         let dropped_keys = verdict.keys.len() - indices.len();
         let rendered = written.render();
-        Files::create_directory(&self.layout.tricky_store(), BootHook::DIRECTORY_MODE)?;
+        Files::create_directory(&self.layout.tricky_store(), KeystoreConfig::DIRECTORY_MODE)?;
         let sha256 = Files::sha256(rendered.as_bytes());
         let changed = current.as_deref() != Some(rendered.as_bytes());
         if changed {
@@ -428,8 +429,10 @@ impl Engine {
         let path = self.store.fingerprint();
         let changed = Files::read_optional(&path)?.as_deref() != Some(rendered.as_bytes());
         self.store.create()?;
-        Files::write_atomic(&path, rendered.as_bytes(), Store::FILE_MODE)?;
-        self.write_integrity_fingerprint(&fingerprint.with_settings(&settings.spoof_flags(Engine::sdk())))?;
+        if changed {
+            Files::write_atomic(&path, rendered.as_bytes(), Store::FILE_MODE)?;
+        }
+        self.write_integrity_fingerprint(&fingerprint.with_settings(&settings.spoof_flags(Engine::sdk()))?)?;
         if let Some(patch) = fingerprint.security_patch() {
             self.write_security_patch(patch)?;
         }
@@ -455,19 +458,32 @@ impl Engine {
 
     /// Writes the fingerprint to the `custom.pif.prop` of the PlayIntegrityFork module, if it
     /// is installed and the file differs. Returns whether the module is installed.
+    /// Writes `custom.pif.prop` into the installed PlayIntegrityFork module and into its update
+    /// that waits for the next boot, if any. The update replaces the installed directory at that
+    /// boot, and Magisk runs the early boot hook before it does so: a file written only into the
+    /// installed directory would be lost with it, and the module would start with the fingerprint
+    /// of its installation until the next repair.
     fn write_integrity_fingerprint(&mut self, fingerprint: &Fingerprint) -> Result<bool, ReplayError> {
-        let path = self.config.custom_pif();
-        let Some(directory) = path.parent() else { return Ok(false) };
-        if !directory.is_dir() {
+        let Some(module) = Module::read(&self.layout, Component::Integrity.module_id()) else {
             self.log.warning("PlayIntegrityFork is not installed; its custom.pif.prop is not written");
             return Ok(false);
+        };
+        let contents = fingerprint.file.render();
+        let mut directories = Vec::new();
+        if module.installed {
+            directories.push(self.config.custom_pif());
         }
-        Files::write_if_changed(&path, fingerprint.file.render().as_bytes(), KeystoreConfig::CONFIG_MODE)?;
+        if module.update_pending {
+            directories.push(module.next_directory(&self.layout).join(KeystoreConfig::CUSTOM_PIF));
+        }
+        for path in directories {
+            Files::write_if_changed(&path, contents.as_bytes(), KeystoreConfig::CONFIG_MODE)?;
+        }
         Ok(true)
     }
 
     fn write_security_patch(&mut self, patch: PatchDate) -> Result<(), ReplayError> {
-        Files::create_directory(&self.layout.tricky_store(), BootHook::DIRECTORY_MODE)?;
+        Files::create_directory(&self.layout.tricky_store(), KeystoreConfig::DIRECTORY_MODE)?;
         let contents = KeystoreConfig::security_patch_contents(patch);
         Files::write_if_changed(&self.config.security_patch(), contents.as_bytes(), KeystoreConfig::CONFIG_MODE).map(|_| ())
     }
@@ -479,7 +495,7 @@ impl Engine {
     pub fn build_targets(&mut self, settings: &Settings) -> Result<TargetList, ReplayError> {
         let (installed, third_party) = self.installed_packages()?;
         let list = TargetList::build(&installed, &third_party, settings);
-        Files::create_directory(&self.layout.tricky_store(), BootHook::DIRECTORY_MODE)?;
+        Files::create_directory(&self.layout.tricky_store(), KeystoreConfig::DIRECTORY_MODE)?;
         if Files::write_if_changed(&self.config.target(), list.render().as_bytes(), KeystoreConfig::CONFIG_MODE)? {
             self.log.info(format!("target.txt now lists {} package(s)", list.targets.len()));
         }
@@ -736,7 +752,9 @@ impl Engine {
         // A module that waits for the next boot in `modules_update` does not run yet.
         let active = Module::read(&self.layout, Component::Keystore.module_id()).is_some_and(|module| module.installed && module.is_active());
         if !active {
-            Files::remove(&key.path)?;
+            if !self.remove_key_file(&key.path, &name) {
+                return Ok(false);
+            }
             self.log.info(format!(
                 "removed a stale persisted key of {name}; {} is not active, so a key of the device's keystore under that alias is the application's own and is left alone",
                 Component::Keystore.module_name()
@@ -745,7 +763,9 @@ impl Engine {
         }
         let target = targets.is_some_and(|list| list.packages().any(|package| outdated.packages.iter().any(|name| name == package)));
         if !target {
-            Files::remove(&key.path)?;
+            if !self.remove_key_file(&key.path, &name) {
+                return Ok(false);
+            }
             self.log.info(format!(
                 "removed a stale persisted key of {name}; its application is not a target, so a key of the device's keystore under that alias is the application's own and is left alone"
             ));
@@ -763,7 +783,9 @@ impl Engine {
             None
         };
         if let Some(reason) = unreachable {
-            Files::remove(&key.path)?;
+            if !self.remove_key_file(&key.path, &name) {
+                return Ok(false);
+            }
             self.log.warning(format!(
                 "removed a stale persisted key of {name}; {reason}, so a key of the device's keystore under that alias, if there is one, is not deleted and becomes the application's key"
             ));
@@ -787,7 +809,9 @@ impl Engine {
                 // TEESimulator-RS has already deleted its key and the file with it: there is no
                 // stale key left to keep, only a device key that may now be the application's.
                 Err(error) => {
-                    Files::remove(&key.path)?;
+                    if !self.remove_key_file(&key.path, &name) {
+                        return Ok(false);
+                    }
                     self.log.warning(format!(
                         "removed a stale persisted key of {name}, but the keystore failed after deleting {deleted} key(s) under that alias, so a key of the device's keystore under it may remain and become the application's key: {error}"
                     ));
@@ -795,7 +819,9 @@ impl Engine {
                 }
             }
         }
-        Files::remove(&key.path)?;
+        if !self.remove_key_file(&key.path, &name) {
+            return Ok(false);
+        }
         if cleared {
             self.log.info(format!("removed a stale persisted key of {name}: the keystore deleted {deleted} key(s) under that alias"));
         } else {
@@ -804,6 +830,20 @@ impl Engine {
             ));
         }
         Ok(true)
+    }
+
+    /// Removes the file of a stale persisted key (`name` for the log). A file that cannot be
+    /// removed is warned about and the key counts as kept, so that one file (immutable, on a file
+    /// system that turned read-only) does not stop the repair of the others, nor the rest of
+    /// `apply`; the next `apply` tries again.
+    fn remove_key_file(&mut self, path: &Path, name: &str) -> bool {
+        match Files::remove(path) {
+            Ok(_) => true,
+            Err(error) => {
+                self.log.warning(format!("kept a stale persisted key of {name} for a later repair: its file cannot be removed: {error}"));
+                false
+            }
+        }
     }
 
     /// Restarts the keystore daemon so it reloads the keybox and the persisted keys, then asks
@@ -877,12 +917,19 @@ impl Engine {
         let targets_rebuilt = rebuilt.is_some();
         let targets = match rebuilt {
             Some(list) => list.targets.len(),
-            None => self.targets()?.map_or(0, |list| list.targets.len()),
+            // The count is only reported: a list that cannot be read must not stop the repair.
+            None => match self.targets() {
+                Ok(list) => list.map_or(0, |list| list.targets.len()),
+                Err(error) => {
+                    self.log.warning(format!("target.txt cannot be read: {error}"));
+                    0
+                }
+            },
         };
         let spoof = settings.spoof_flags(Engine::sdk());
         let mut security_patch = None;
         if let Some(fingerprint) = self.installed_fingerprint()? {
-            self.write_integrity_fingerprint(&fingerprint.with_settings(&spoof))?;
+            self.write_integrity_fingerprint(&fingerprint.with_settings(&spoof)?)?;
             if let Some(patch) = fingerprint.security_patch() {
                 self.write_security_patch(patch)?;
                 security_patch = Some(patch.to_string());
@@ -897,7 +944,16 @@ impl Engine {
                 false
             }
         };
-        let (stale_keys_removed, stale_keys_kept, outdated_keys_kept) = self.remove_stale_keys(&settings.key_removal, status.as_ref())?;
+        // Persisted keys that cannot be listed (the directory cannot be read) are not judged, as an
+        // unreadable keybox is not: the configuration above is in place, and the next `apply`
+        // tries again.
+        let (stale_keys_removed, stale_keys_kept, outdated_keys_kept) = match self.remove_stale_keys(&settings.key_removal, status.as_ref()) {
+            Ok(counts) => counts,
+            Err(error) => {
+                self.log.warning(format!("the persisted keys cannot be judged and are kept as they are: {error}"));
+                (0, 0, 0)
+            }
+        };
         let daemon_restarted = if mode == ApplyMode::Restart { self.restart(settings.end_background_applications)? } else { false };
         self.update_state(|state| state.applied_at = Some(Log::now()))?;
         Ok(ApplyReport {

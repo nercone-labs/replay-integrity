@@ -95,6 +95,12 @@ class Settings(context: Context) {
         val notificationsAsked: Boolean = false,
         /** Whether the configuration has been applied at least once. */
         val applied: Boolean = false,
+        /**
+         * Whether an operation that may install a file started and has not applied since: the
+         * file may be in place while the keystore daemon still runs with the previous one, so the
+         * next apply restarts even when its own inputs did not change.
+         */
+        val restartPending: Boolean = false,
         /** Packages added to the attestation targets. */
         val extraPackages: List<String> = emptyList(),
         /** Installed packages left out of the attestation targets. */

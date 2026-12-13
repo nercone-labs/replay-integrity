@@ -45,9 +45,12 @@ value; tapping it opens the options, each with what it does.
 
 ## The Home screen
 
-- The **verdict** at the top: ready for STRONG, needs attention, not set up, or why the app cannot
-  act (no root, restricted root, or the state of the device could not be read, with **Check
-  again**). The actions are in it.
+- The **verdict** at the top: ready for STRONG, ready with warnings (every piece is in place, but
+  the checklist warns of something that may keep STRONG away: revocation not checked, revoked
+  keys, spoof flags not written, stale keys left, or the keystore daemon not running), needs
+  attention, not set up (shown until the first **Set up**, whatever is already in place), or why
+  the app cannot act (no root, restricted root, or the state of the device could not be read,
+  with **Check again**). The actions are in it.
 - **Refresh** downloads fresh inputs and applies them. **Repair** re-applies everything and removes
   the outdated keys that the settings allow (see "Outdated keys" below) without downloading. A key
   is deleted through the keystore, as the app that owns it, together with a key of the device's own
@@ -196,6 +199,11 @@ Without it, the list follows the installed applications at the next refresh or r
   list when an application is installed or removed; it needs the boot hook), and the repair the
   app runs once the system has started.
 - **Notifications**: whether failures of the boot repair and of scheduled refreshes are notified.
+  When notifications are not allowed for the app, **Allow notifications** opens its notification
+  settings in the system.
+
+Nothing of the app is backed up or moved to a new device: on a new device, Replay Integrity starts
+as not set up, and does nothing until you choose **Set up**.
 
 ## How a keybox is installed
 

@@ -301,7 +301,7 @@ impl KeyboxDocument {
                 '\t' => escaped.push_str("&#x9;"),
                 '\n' => escaped.push_str("&#xA;"),
                 '\r' => escaped.push_str("&#xD;"),
-                '\u{0}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => escaped.push('\u{fffd}'),
+                _ if !Node::is_xml_char(character) => escaped.push('\u{fffd}'),
                 _ => escaped.push(character),
             }
         }

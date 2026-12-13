@@ -603,8 +603,11 @@ too, so the app can show which flags another script (such as the module's `autop
 ## Downloads
 
 The sources are settings, so the user is not tied to one mirror. Only HTTPS is accepted, also
-for redirects. A keybox may be served as XML or as base64 of it (the default mirror serves
-base64); anything else is refused before it reaches the engine. The certificate status list is
+for redirects. A keybox may be served as XML, or in containers that are told apart with
+certainty: base64 (the default mirror serves base64), gzip and a zip of one file, in any
+combination, or in the format a source declares (`KeyboxFormat`); anything else is refused
+before it reaches the engine. Every redirect is followed within the same total deadline, which is
+checked before each request: a connection closed before it is made would not end it. The certificate status list is
 cached for an hour; when it cannot be downloaded, a copy up to a week old is used (a copy whose
 mtime lies in the future, because the clock stepped back, counts as fresh), and without one
 the engine reports that revocation was not checked. `apply` keeps a copy in the store for the boot
@@ -614,7 +617,13 @@ the installed files stay.
 Restarting the keystore ends the Play processes, so a refresh restarts only when an input changed
 or on the first apply, and only when the user allows restarts at all. An installation of a file
 the user chose restarts the same way and records `applied` only after its apply succeeded, so a
-failed apply does not turn off the restart that activates the file. Ending the Play processes is
+failed apply does not turn off the restart that activates the file. A refresh that may install a
+file, and every installation of a file the user chose, records `restartPending` before it
+installs anything and clears it after its apply: a refresh that the system stops after an
+install (a worker whose network went away), or whose apply fails, leaves the restart to the next
+run, which is offered the same files, sees no change, and would otherwise leave the keystore
+daemon on the previous keybox until the next boot. A run stopped before it installed anything
+costs one restart more, which was preferred to a check of what was installed. Ending the Play processes is
 best effort: a process table that cannot be listed, or a process that cannot be ended, is warned
 about and the restart goes on. The repair after boot does not restart the Play processes the system
 has just started; it restarts the keystore daemon only when it removed stale keys that the running
@@ -723,6 +732,28 @@ and the target rules pushed the target list below the fold.
   (which may be a slow cloud provider) and the engine directory is created off the main thread.
 - **One privilege probe per check.** `check` selected the privilege, then `Replay.status` selected
   it again, running `su -c id -u` (or a Shizuku query) twice for every reading of the device.
+- **"Ready for STRONG" is said only when nothing warns against it.** The verdict was green
+  whenever the engine's `strongReady` held, which looks at the pieces only: it was green with a
+  keybox whose revocation was never checked, with `custom.pif.prop` not written, or with the
+  keystore daemon not running, while the checklist below warned of each. Those warnings, and
+  revoked keys or stale keys left, now make the verdict "Ready, with warnings"
+  (`HomeScreen.Condition.CAUTION`, neutral). A device never set up says so before it says ready:
+  nothing keeps its pieces valid yet. The warnings are read in the application rather than added
+  to `strongReady`, which stays a statement about the pieces.
+- **Nothing of the application moves to a new device.** `allowBackup="false"` turns off the cloud
+  backup, but on Android 12 and later not a transfer from device to device, which brought the
+  settings over with `applied` set: the new device refreshed, installed the boot hook and
+  restarted the Play processes before the user ever chose to set it up. The data extraction rules
+  exclude every domain from both.
+- **Smaller fixes of the screens.** The Shizuku permission dialog closed without an answer is
+  remembered as declined, as one the application asked on its own is; the notification setting
+  reads the permission again when the screen returns and leads to the system's notification
+  settings once it is denied there; a chosen file can be installed only while a privilege is
+  available, because a failed install discards the file; a refresh with automatic keyboxes and
+  no source reports that as a problem; the checklist's status icons are spoken, and the lenient
+  switch of a keybox source is read with its label; a module zip is streamed to the file instead
+  of held in memory twice; and the downloaded keybox or module left by a process that ended in
+  an operation is removed when the next process starts.
 
 ## Robustness of the engine
 
@@ -813,6 +844,58 @@ and the target rules pushed the target list below the fold.
   yet, and is not set aside for: an offered keybox must not be able to claim a wrong clock and
   replace a working one. The fingerprints need no such leniency: one reads as expired only when
   now is past its expiry, which a clock of zero never is.
+
+- **One key that cannot be repaired no longer stops `apply`.** A persisted key whose file could
+  not be removed (an immutable file, a file system that turned read-only), a `persistent_keys`
+  that could not be listed, and a `target.txt` that could not be read for the count of the report
+  each failed the whole `apply`, and so every boot hook, after the target list and the spoof flags
+  were written: nothing restarted, `applied_at` not recorded, the other stale keys left. Such a key
+  now counts as kept, with a warning, as a key the keystore cannot delete does, and the next
+  `apply` tries again; keys that cannot be listed are not judged, as an unreadable keybox gives
+  no signers. Checked on the emulator with `chattr +i` on a stale key.
+- **`custom.pif.prop` is written into a pending update of PlayIntegrityFork too.** An update that
+  the root manager installed into `modules_update` replaces the installed directory at the next
+  boot, and Magisk runs `post-fs-data.d`, where the early hook is, before it does so: a fingerprint
+  or spoof flags refreshed after the update was installed were lost with the old directory, and
+  the module started with the file of its installation until the repair after boot. The file is
+  now written into both directories (`Module::next_directory`).
+- **The log rotates under a lock, and tries again.** A rotation that failed once was never tried
+  again in that process, so the package watcher, which runs for the whole uptime, grew the log
+  without bound after one transient failure; and two processes that saw the log over its size at
+  once (the watcher and a command of the application) could both move it, the second moving the
+  new, nearly empty log over the generation the first had just moved. The move is now tried
+  before every line, warned about once until it succeeds, and made under `flock` of the file,
+  only while the path still names the file that was measured.
+- **The output of a command is not readable by other users.** `SystemCommand` wrote the output of
+  the programs the engine runs into named files of the temporary directory, which for a root
+  process is often `/data/local/tmp`, owned by the shell user, with the default mode; the shell
+  user could read or replace the output of root's commands before the engine read it back, or
+  take the names in advance so that every command failed. The files are now made without a name
+  (`O_TMPFILE`) where the kernel and the file system allow it (checked on the emulator), and
+  otherwise with mode 0600 and a name that is not known in advance. A command killed at its
+  timeout is waited for at most `SystemCommand::KILL_WAIT`, and a failure to wait for one kills it
+  instead of leaving it running.
+- **A process ID that is not one is never signalled.** `ProcessInfo::kill` cast the ID to `i32` as
+  it was, so an ID above `i32::MAX` became a negative one, which `kill` takes for a process group,
+  and `u32::MAX` became -1, every process. The callers take IDs from `/proc`, which never gives
+  such a number, but the fields are public; the ID must now be positive and fit an `i32`. Closing
+  the window between reading an ID from `/proc` and signalling it (a pidfd) was set aside: the
+  window is microseconds long and the ID would have to be reused within it, and checking the name
+  through a pidfd would refuse a watcher started under an earlier name of the engine.
+- **A keybox that is not well-formed XML is told.** The XML reader does not check every rule of
+  well-formedness, and accepted a raw `<` in an attribute value, a reference before the root, an
+  XML declaration after white space or after the root, characters XML does not allow (directly or
+  through a character reference), and names that are not XML names. A keystore daemon that parses
+  strictly reads no key from such a document, yet the engine called it well-formed, so
+  `repair_keybox` left it as it was. `Node::parse` now checks those rules (XML 1.0 2.2, 2.3, 2.8,
+  3.1, 4.1). Refusing more than a strict parser would only makes the engine write the keybox again
+  with the same keys, which is safe.
+- **A factory chain has no expiry.** `Chain::expires` gave the earliest end of the validity periods
+  also for a chain of the factory root, whose keys Google trusts after their certificates expire,
+  so a usable keybox was shown as "valid until" a date in the past.
+- **An entry of a property file reads back as written.** `PropFile::set` wrote any key and value,
+  so a value with a line break became two entries and a key with `=` another key; it now refuses
+  an entry that would not read back (`PropFile::is_entry`), as the fingerprint parser already did.
 
 Not changed, but known: removing the service script by hand does not stop a running watcher until
 the package list next changes (`hook remove` and `--no-watch` do stop it), and a keystore daemon

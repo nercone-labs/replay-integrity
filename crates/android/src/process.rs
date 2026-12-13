@@ -43,6 +43,8 @@ impl ProcessInfo {
     }
 
     /// Whether this process belongs to `package` (its name is the package, or `package:<suffix>`).
+    /// A process that the package names globally (`android:process` without a leading `:`, such
+    /// as `com.google.android.gms.unstable`) has a name of its own and is not told by this.
     pub fn belongs_to(&self, package: &str) -> bool {
         self.name == package || self.name.strip_prefix(package).is_some_and(|rest| rest.starts_with(':'))
     }
@@ -62,7 +64,13 @@ impl ProcessInfo {
     pub fn kill(&self) -> io::Result<()> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
-            let pid = rustix::process::Pid::from_raw(self.pid as i32).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid process ID"))?;
+            // A process ID is positive and fits an `i32`. Cast as it is, a larger one would turn
+            // into a negative one, which `kill` takes for a process group, or for every process.
+            let pid = i32::try_from(self.pid)
+                .ok()
+                .filter(|pid| *pid > 0)
+                .and_then(rustix::process::Pid::from_raw)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid process ID"))?;
             Ok(rustix::process::kill_process(pid, rustix::process::Signal::KILL)?)
         }
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -95,7 +103,8 @@ impl ProcessTable {
         Ok(ProcessTable::list()?.into_iter().filter(|process| process.name == name).collect())
     }
 
-    /// Every process of `package`.
+    /// The processes of `package` by name (`ProcessInfo::belongs_to`), which leaves out those
+    /// it names globally.
     pub fn of_package(package: &str) -> io::Result<Vec<ProcessInfo>> {
         Ok(ProcessTable::list()?.into_iter().filter(|process| process.belongs_to(package)).collect())
     }

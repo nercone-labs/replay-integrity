@@ -23,6 +23,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.nercone.replayintegrity.R
 import dev.nercone.replayintegrity.config.Settings
+import dev.nercone.replayintegrity.engine.StatusReport
 import dev.nercone.replayintegrity.ui.Notices.notices
 
 /**
@@ -31,8 +32,13 @@ import dev.nercone.replayintegrity.ui.Notices.notices
  */
 object HomeScreen {
     /** The state of the device, as the verdict tells it. */
-    enum class Condition { PREPARING, NO_PRIVILEGE, UNREADABLE, RESTRICTED, CHECKING, NOT_SET_UP, READY, ATTENTION }
+    enum class Condition { PREPARING, NO_PRIVILEGE, UNREADABLE, RESTRICTED, CHECKING, NOT_SET_UP, READY, CAUTION, ATTENTION }
 
+    /**
+     * How the device stands. A device that was never set up says so before anything else: nothing
+     * keeps it valid yet, whatever is in place. Every piece STRONG needs being in place is
+     * `READY` only when nothing in the checklist warns that it may not hold (`cautions`).
+     */
     fun condition(state: UiState, settings: Settings.Values): Condition = when {
         !state.ready -> Condition.PREPARING
         state.privilege != null && state.privilege.privilege == null -> Condition.NO_PRIVILEGE
@@ -40,9 +46,23 @@ object HomeScreen {
         state.statusError != null -> Condition.UNREADABLE
         state.status == null -> Condition.CHECKING
         state.status.missingCapabilities.isNotEmpty() -> Condition.RESTRICTED
-        state.status.strongReady -> Condition.READY
         !settings.applied -> Condition.NOT_SET_UP
+        state.status.strongReady && cautions(state.status) -> Condition.CAUTION
+        state.status.strongReady -> Condition.READY
         else -> Condition.ATTENTION
+    }
+
+    /**
+     * Whether something the checklist warns about may keep STRONG away although every piece is
+     * in place: revocation was not checked or some keys of the keybox are revoked, the spoof
+     * flags are not written as the settings say, stale keys are left, or the keystore daemon
+     * does not run.
+     */
+    fun cautions(status: StatusReport): Boolean {
+        val keybox = status.keybox
+        return keybox == null || !keybox.revocationChecked || keybox.revoked ||
+            status.integrity == null || status.driftedSpoof().isNotEmpty() ||
+            status.staleKeys.isNotEmpty() || !status.daemon.running
     }
 
     @Composable
@@ -101,7 +121,7 @@ object HomeScreen {
     fun mood(condition: Condition): Widgets.Mood = when (condition) {
         Condition.READY -> Widgets.Mood.GOOD
         Condition.NO_PRIVILEGE, Condition.RESTRICTED, Condition.ATTENTION, Condition.UNREADABLE -> Widgets.Mood.BAD
-        Condition.PREPARING, Condition.CHECKING, Condition.NOT_SET_UP -> Widgets.Mood.NEUTRAL
+        Condition.PREPARING, Condition.CHECKING, Condition.NOT_SET_UP, Condition.CAUTION -> Widgets.Mood.NEUTRAL
     }
 
     @Composable
@@ -122,6 +142,7 @@ object HomeScreen {
         Condition.CHECKING -> R.string.hero_checking
         Condition.NOT_SET_UP -> R.string.hero_not_set_up
         Condition.READY -> R.string.hero_ready
+        Condition.CAUTION -> R.string.hero_caution
         Condition.ATTENTION -> R.string.hero_attention
     }
 
@@ -133,6 +154,7 @@ object HomeScreen {
         Condition.CHECKING -> R.string.hero_checking_text
         Condition.NOT_SET_UP -> R.string.hero_not_set_up_text
         Condition.READY -> R.string.hero_ready_text
+        Condition.CAUTION -> R.string.hero_caution_text
         Condition.ATTENTION -> R.string.hero_attention_text
     }
 
@@ -161,8 +183,8 @@ object HomeScreen {
                     supporting = when {
                         last == null -> stringResource(R.string.never)
                         settings.lastRefreshProblems.isEmpty() -> Labels.relative(last)
-                        else -> stringResource(R.string.last_refresh_problems, Labels.relative(last), settings.lastRefreshProblems.size)
-                    } + "\n" + if (settings.refreshHours == 0) stringResource(R.string.refresh_off) else stringResource(R.string.refresh_every, settings.refreshHours),
+                        else -> pluralStringResource(R.plurals.last_refresh_problems, settings.lastRefreshProblems.size, Labels.relative(last), settings.lastRefreshProblems.size)
+                    } + "\n" + if (settings.refreshHours == 0) stringResource(R.string.refresh_off) else pluralStringResource(R.plurals.refresh_every, settings.refreshHours, settings.refreshHours),
                     icon = Icons.Default.Schedule,
                     onClick = { onSettings(SettingsScreen.Page.REFRESH) },
                 )

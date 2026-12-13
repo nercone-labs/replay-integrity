@@ -33,6 +33,19 @@ fn the_embedded_trust_anchors_parse_and_hold_two_roots() {
     assert!(anchors.roots.iter().any(|root| root.subject.attribute(&[2, 5, 4, 5]).as_deref() == Some(TrustAnchors::FACTORY_ROOT_SERIAL_NUMBER)));
 }
 
+#[test]
+fn a_factory_chain_does_not_expire_and_any_other_chain_does() {
+    // Google trusts the keys of the factory RSA root after their certificates expire; a chain of
+    // the other root stops being valid at the earliest end of its validity periods.
+    let anchors = TrustAnchors::google();
+    for root in &anchors.roots {
+        let chain = attestation::Chain::new(vec![root.clone()]);
+        let factory = root.subject.attribute(&[2, 5, 4, 5]).as_deref() == Some(TrustAnchors::FACTORY_ROOT_SERIAL_NUMBER);
+        assert_eq!(chain.requires_validity(), !factory);
+        assert_eq!(chain.expires(), if factory { None } else { Some(root.not_after) });
+    }
+}
+
 /// Builds a DER element `tag || length || contents` (lengths here are all below 128).
 fn element(tag: u8, contents: &[u8]) -> Vec<u8> {
     assert!(contents.len() < 128);

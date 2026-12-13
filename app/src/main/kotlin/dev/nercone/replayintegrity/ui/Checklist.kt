@@ -53,7 +53,7 @@ object Checklist {
                     headline = check.headline,
                     supporting = check.supporting,
                     icon = check.icon,
-                    trailing = { Icon(icon(check.level), null, tint = tint(check.level)) },
+                    trailing = { Icon(icon(check.level), stringResource(description(check.level)), tint = tint(check.level)) },
                     onClick = check.destination?.let { destination -> { navigator.open(destination, check.page) } },
                 )
             }
@@ -80,6 +80,14 @@ object Checklist {
         Level.WARNING -> MaterialTheme.colorScheme.tertiary
         Level.ERROR -> MaterialTheme.colorScheme.error
         Level.NEUTRAL -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    /** What the icon of `level` says, for a screen reader: the color alone says nothing to it. */
+    fun description(level: Level): Int = when (level) {
+        Level.OK -> R.string.level_ok
+        Level.WARNING -> R.string.level_warning
+        Level.ERROR -> R.string.level_error
+        Level.NEUTRAL -> R.string.level_neutral
     }
 
     fun icon(level: Level): ImageVector = when (level) {
@@ -121,7 +129,7 @@ object Checklist {
             keybox == null -> Level.ERROR to stringResource(R.string.keybox_none)
             keybox.defect != null -> Level.ERROR to stringResource(R.string.keybox_malformed)
             !keybox.strongCapable && keybox.revoked -> Level.ERROR to stringResource(R.string.keybox_revoked)
-            !keybox.strongCapable -> Level.ERROR to stringResource(R.string.keybox_weak, keybox.usableKeys, keybox.keys.size)
+            !keybox.strongCapable -> Level.ERROR to pluralStringResource(R.plurals.keybox_weak, keybox.keys.size, keybox.usableKeys, keybox.keys.size)
             keybox.revoked -> Level.WARNING to stringResource(R.string.keybox_partly_revoked)
             !keybox.revocationChecked -> Level.WARNING to stringResource(R.string.keybox_unchecked)
             else -> Level.OK to (keybox.expires?.let { stringResource(R.string.keybox_valid_until, Labels.date(it)) } ?: stringResource(R.string.keybox_valid))

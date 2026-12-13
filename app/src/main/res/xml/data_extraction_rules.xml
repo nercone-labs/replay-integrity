@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Nothing of the application leaves the device: the settings say whether the configuration was
+    applied, and the cache holds downloaded keyboxes with their private keys. On Android 12 and
+    later, allowBackup="false" turns off the cloud backup but not a transfer to a new device, which
+    would bring the settings to a device the user never set up and act on them at once.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" />
+        <exclude domain="device_root" />
+        <exclude domain="external" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" />
+        <exclude domain="device_root" />
+        <exclude domain="external" />
+    </device-transfer>
+</data-extraction-rules>

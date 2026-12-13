@@ -168,6 +168,13 @@ options: --root DIR   the base directory, an absolute path (default /)";
         Ok(CommandLine { command, root, status, settings })
     }
 
+    /// Prints the result object. A reader that has gone (a closed pipe) is not an error of the
+    /// command, whose work is done: `println!` would panic, and the engine abort, instead.
+    fn print(output: &Value) {
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout().lock(), "{output}");
+    }
+
     fn json<T: Serialize>(value: &T) -> Result<Value, ReplayError> {
         serde_json::to_value(value).map_err(|error| ReplayError::io("serialize the result", std::io::Error::other(error)))
     }
@@ -269,7 +276,7 @@ fn main() -> ExitCode {
         Ok(command_line) => command_line,
         Err(error) => {
             eprintln!("replay-integrity: {error}\n{}", CommandLine::USAGE);
-            println!("{}", json!({ "ok": false, "error": { "kind": "usage", "message": error.to_string() }, "log": [] }));
+            CommandLine::print(&json!({ "ok": false, "error": { "kind": "usage", "message": error.to_string() }, "log": [] }));
             return ExitCode::from(2);
         }
     };
@@ -286,6 +293,6 @@ fn main() -> ExitCode {
         Ok(result) => (json!({ "ok": true, "result": result, "log": log }), ExitCode::SUCCESS),
         Err(error) => (json!({ "ok": false, "error": { "kind": error.kind(), "message": error.to_string() }, "log": log }), ExitCode::FAILURE),
     };
-    println!("{output}");
+    CommandLine::print(&output);
     status
 }

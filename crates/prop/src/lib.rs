@@ -16,6 +16,22 @@ pub enum PropLine {
     Other(String),
 }
 
+/// A key and value that cannot be one entry of a property file: written, they would read back as
+/// another key or value, or as more than one entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvalidEntry {
+    pub key: String,
+    pub value: String,
+}
+
+impl std::fmt::Display for InvalidEntry {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{:?}={:?} cannot be written as one property", self.key, self.value)
+    }
+}
+
+impl std::error::Error for InvalidEntry {}
+
 /// A property file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PropFile {
@@ -61,9 +77,27 @@ impl PropFile {
         })
     }
 
+    /// Whether `key=value` is one entry that reads back as the same key and value: the key is
+    /// not empty, does not start with `#`, holds no `=`, and neither has a line break or
+    /// surrounding whitespace.
+    pub fn is_entry(key: &str, value: &str) -> bool {
+        let line_break = |character: char| character == '\n' || character == '\r';
+        !key.is_empty()
+            && key == key.trim()
+            && !key.starts_with('#')
+            && !key.contains('=')
+            && !key.contains(line_break)
+            && !value.contains(line_break)
+            && value == value.trim()
+    }
+
     /// Sets `key` to `value`: the first entry of `key` is changed and later ones are removed,
-    /// or a new entry is appended.
-    pub fn set(&mut self, key: &str, value: &str) {
+    /// or a new entry is appended. An entry that would not read back as `key` and `value`
+    /// (`is_entry`) is refused, and the file is left as it was.
+    pub fn set(&mut self, key: &str, value: &str) -> Result<(), InvalidEntry> {
+        if !PropFile::is_entry(key, value) {
+            return Err(InvalidEntry { key: key.to_string(), value: value.to_string() });
+        }
         let mut found = false;
         self.lines.retain_mut(|line| match line {
             PropLine::Entry { key: name, value: current } if name == key => {
@@ -79,6 +113,7 @@ impl PropFile {
         if !found {
             self.lines.push(PropLine::Entry { key: key.to_string(), value: value.to_string() });
         }
+        Ok(())
     }
 
     /// Removes every entry of `key`.

@@ -69,7 +69,7 @@ fn applying_settings_writes_flags_and_the_patch_property() {
     let text =
         "FINGERPRINT=google/p/p:CANARY/A/1:user/release-keys\nMANUFACTURER=Google\nMODEL=Pixel\nBRAND=google\nPRODUCT=p\nDEVICE=p\nSECURITY_PATCH=2026-11-05\n";
     let spoof = SpoofFlags::recommended(Some(34));
-    let prepared = Fingerprint::parse(text).with_settings(&spoof);
+    let prepared = Fingerprint::parse(text).with_settings(&spoof).unwrap();
     assert_eq!(prepared.file.get("spoofProvider"), Some("0"));
     assert_eq!(prepared.file.get("spoofBuild"), Some("1"));
     assert_eq!(prepared.file.get("spoofVendingFinger"), Some("1"));
@@ -305,6 +305,32 @@ fn apply_writes_the_configuration_from_the_installed_fingerprint() {
 }
 
 #[test]
+fn the_fingerprint_is_written_into_an_update_of_playintegrityfork_that_waits_for_the_boot() {
+    // The update replaces the installed directory at the next boot, after Magisk has run the early
+    // hook: a custom.pif.prop written into the installed directory alone would be lost with it.
+    let text =
+        "FINGERPRINT=google/p/p:CANARY/A/1:user/release-keys\nMANUFACTURER=Google\nMODEL=Pixel\nBRAND=google\nPRODUCT=p\nDEVICE=p\nSECURITY_PATCH=2026-11-05\n";
+    for installed in [true, false] {
+        let root = temporary_root();
+        let layout = Layout::new(&root);
+        if installed {
+            write_module(&layout.modules().join("playintegrityfix"), "Play Integrity Fork");
+        }
+        write_module(&layout.modules_update().join("playintegrityfix"), "Play Integrity Fork");
+        let mut engine = Engine::new(layout.clone());
+        engine.install_fingerprint(text.as_bytes(), None, &Settings::default()).unwrap();
+        engine.apply(&Settings::default(), ApplyMode::EarlyBoot, None).unwrap();
+        let update = fs::read_to_string(layout.modules_update().join("playintegrityfix/custom.pif.prop")).unwrap();
+        assert!(update.contains("FINGERPRINT=google/p/p:CANARY/A/1:user/release-keys"), "installed={installed}");
+        assert_eq!(layout.modules().join("playintegrityfix/custom.pif.prop").is_file(), installed);
+        if installed {
+            assert_eq!(fs::read_to_string(layout.modules().join("playintegrityfix/custom.pif.prop")).unwrap(), update);
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
 fn excluded_packages_and_the_target_mode_shape_the_list() {
     let third_party = ["com.example.bank".to_string(), "com.example.game".to_string()];
     let settings = Settings {
@@ -385,7 +411,7 @@ fn apply_saves_the_settings_that_boot_applies_again() {
     let layout = Layout::new(&root);
     let text =
         "FINGERPRINT=google/p/p:CANARY/A/1:user/release-keys\nMANUFACTURER=Google\nMODEL=Pixel\nBRAND=google\nPRODUCT=p\nDEVICE=p\nSECURITY_PATCH=2026-11-05\n";
-    fs::create_dir_all(layout.modules().join("playintegrityfix")).unwrap();
+    write_module(&layout.modules().join("playintegrityfix"), "Play Integrity Fork");
     let settings = Settings { spoof_overrides: vec![("spoofProvider".to_string(), true)], ..Settings::default() };
     let mut engine = Engine::new(layout.clone());
     engine.install_fingerprint(text.as_bytes(), None, &settings).unwrap();
@@ -572,7 +598,7 @@ fn a_json_fingerprint_that_cannot_be_one_prop_file_is_rejected() {
 fn a_json_fingerprint_is_installed_in_the_prop_format() {
     let root = temporary_root();
     let layout = Layout::new(&root);
-    fs::create_dir_all(layout.modules().join("playintegrityfix")).unwrap();
+    write_module(&layout.modules().join("playintegrityfix"), "Play Integrity Fork");
     let mut engine = Engine::new(layout.clone());
     let report = engine.install_fingerprint(PIF_JSON.as_bytes(), None, &Settings::default()).unwrap();
     assert!(report.changed);
@@ -589,7 +615,7 @@ fn a_json_fingerprint_is_installed_in_the_prop_format() {
 fn installing_the_same_fingerprint_again_keeps_the_record_of_the_first_install() {
     let root = temporary_root();
     let layout = Layout::new(&root);
-    fs::create_dir_all(layout.modules().join("playintegrityfix")).unwrap();
+    write_module(&layout.modules().join("playintegrityfix"), "Play Integrity Fork");
     let mut engine = Engine::new(layout.clone());
     let text = "FINGERPRINT=google/bluejay_beta/bluejay:CANARY/ZP11.000000.000/12345678:user/release-keys\n\
                 MANUFACTURER=Google\nMODEL=Pixel 6a\nBRAND=google\nPRODUCT=bluejay_beta\nDEVICE=bluejay\n\
@@ -737,10 +763,26 @@ fn a_log_that_cannot_rotate_warns_once() {
     let mut log = Log::new(Some(path));
     log.info("one");
     log.info("two");
-    // The warning says the log grows without bound, and only once: a warning before every line
-    // would bury every other line.
+    // The warning says the log grows, and only once: a warning before every line would bury
+    // every other line.
     assert_eq!(log.lines.iter().filter(|line| line.level == LogLevel::Warning).count(), 1);
-    assert!(log.lines.iter().any(|line| line.message.contains("grows without bound")));
+    assert!(log.lines.iter().any(|line| line.message.contains("grows until")));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_log_that_could_not_rotate_rotates_once_it_can() {
+    let root = temporary_root();
+    let path = root.join("replay.log");
+    fs::create_dir(root.join("replay.log.old")).unwrap();
+    fs::write(&path, "x".repeat(Log::MAX_FILE_SIZE as usize + 1)).unwrap();
+    let mut log = Log::new(Some(path.clone()));
+    log.info("one");
+    // The cause goes away: the move is tried again before the next line, not only once.
+    fs::remove_dir(root.join("replay.log.old")).unwrap();
+    log.info("two");
+    assert!(root.join("replay.log.old").is_file(), "the oversized log was moved");
+    assert!(fs::metadata(&path).unwrap().len() < 1024, "the log starts again small");
     let _ = fs::remove_dir_all(&root);
 }
 

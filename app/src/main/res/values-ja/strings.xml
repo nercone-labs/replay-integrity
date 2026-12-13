@@ -18,6 +18,8 @@
     <string name="hero_not_set_up_text">「設定する」でキーボックスとフィンガープリントを取得し、両モジュールを構成してブートフックを導入します。</string>
     <string name="hero_ready">STRONG の準備完了</string>
     <string name="hero_ready_text">キーボックス、フィンガープリント、両モジュールがそろっており、有効な状態に保たれます。</string>
+    <string name="hero_caution">準備完了(警告あり)</string>
+    <string name="hero_caution_text">キーボックス、フィンガープリント、両モジュールはそろっていますが、下のチェックリストの警告により Play Integrity が STRONG に達しないおそれがあります。</string>
     <string name="hero_attention">対応が必要です</string>
     <string name="hero_attention_text">下のチェックリストの項目が、Play Integrity が STRONG に達するのを妨げています。</string>
     <string name="setup_title">root を使う方法</string>
@@ -49,7 +51,7 @@
     <string name="actions_help_first">先に TEESimulator-RS と Play Integrity Fork を導入してから(「構成」タブ)、設定してください。</string>
     <string name="apply_now">今すぐ適用</string>
     <string name="pending_title">未適用の変更があります</string>
-    <string name="pending_text">前回の適用以降に、対象アプリまたは偽装フラグが変更されました。</string>
+    <string name="pending_text">前回の適用以降に、構成の設定(対象アプリ、偽装フラグ、鍵の削除、再起動)が変更されました。</string>
     <string name="dismiss">閉じる</string>
     <string name="show_log">ログ</string>
     <string name="cancel">キャンセル</string>
@@ -83,6 +85,10 @@
     <string name="summary_restarted">キーストアと Play 開発者サービスを再起動しました。</string>
     <string name="summary_not_restarted">再起動は行いませんでした。</string>
     <string name="checklist_title">チェックリスト</string>
+    <string name="level_ok">正常</string>
+    <string name="level_warning">警告</string>
+    <string name="level_error">エラー</string>
+    <string name="level_neutral">情報</string>
     <string name="check_zygisk">Zygisk</string>
     <string name="check_keybox">キーボックス</string>
     <string name="check_fingerprint">フィンガープリント</string>
@@ -108,7 +114,6 @@
     <string name="zygisk_missing">利用できません:ビルド偽装を読み込めません</string>
     <string name="keybox_none">キーボックスがインストールされていません</string>
     <string name="keybox_revoked">Google により失効しています:更新して置き換えてください</string>
-    <string name="keybox_weak">%2$d 個中 %1$d 個の鍵が使用可能:使用可能な EC 鍵が必要です</string>
     <string name="keybox_malformed">正しい形式のキーボックスではないため、キーストアは鍵を読み取れません。修復すると鍵を保ったまま書き直します。</string>
     <string name="candidate_malformed">正しい形式ではありません:インストール時に鍵を正しい形式のキーボックスとして書き直します</string>
     <string name="keybox_partly_revoked">EC 鍵は使用可能ですが、ほかの鍵が失効しています。更新すると、その鍵を除いたキーボックスをインストールします。</string>
@@ -136,9 +141,7 @@
     <string name="detail_privilege">権限</string>
     <string name="detail_last_refresh">最終更新</string>
     <string name="detail_last_apply">最終適用</string>
-    <string name="last_refresh_problems">%1$s(問題 %2$d 件)</string>
     <string name="refresh_off">定期更新はオフです</string>
-    <string name="refresh_every">%1$d 時間ごとに更新</string>
     <string name="log">エンジンのログ</string>
     <string name="log_empty">直前の操作のログはありません。</string>
     <string name="device_title">この端末</string>
@@ -290,6 +293,8 @@
     <string name="settings_notify_failures">失敗を通知</string>
     <string name="settings_notify_failures_help">起動後の修復や定期更新が失敗したときに通知します。</string>
     <string name="settings_notify_denied">このアプリの通知が許可されていません。</string>
+    <string name="settings_notify_open">通知を許可</string>
+    <string name="settings_notify_open_help">このアプリの通知設定を開きます。</string>
     <string name="settings_about">情報</string>
     <string name="settings_version">バージョン %1$s、エンジン %2$s</string>
     <string name="settings_store_title">エンジンの保存先</string>
@@ -432,5 +437,14 @@
     </plurals>
     <plurals name="every_hours">
         <item quantity="other">%1$d 時間ごと</item>
+    </plurals>
+    <plurals name="keybox_weak">
+        <item quantity="other">%2$d 個中 %1$d 個の鍵が使用可能:使用可能な EC 鍵が必要です</item>
+    </plurals>
+    <plurals name="last_refresh_problems">
+        <item quantity="other">%1$s(問題 %2$d 件)</item>
+    </plurals>
+    <plurals name="refresh_every">
+        <item quantity="other">%1$d 時間ごとに更新</item>
     </plurals>
 </resources>

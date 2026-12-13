@@ -170,7 +170,7 @@ impl Fingerprint {
                 Some(name) => (name.trim(), true),
                 None => (key.trim(), false),
             };
-            if !Fingerprint::is_entry(name, &value) {
+            if !PropFile::is_entry(name, value.trim()) {
                 problems.push(format!("\"{key}\" cannot be written as a property"));
                 continue;
             }
@@ -181,12 +181,6 @@ impl Fingerprint {
             });
         }
         if problems.is_empty() { Ok(Fingerprint { file }) } else { Err(ReplayError::Rejected(problems)) }
-    }
-
-    /// Whether `key=value` is one entry of a prop file that reads back as the same key and value.
-    fn is_entry(key: &str, value: &str) -> bool {
-        let line_break = |character: char| character == '\n' || character == '\r';
-        !key.is_empty() && !key.starts_with('#') && !key.contains('=') && !key.contains(line_break) && !value.contains(line_break)
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -272,15 +266,16 @@ impl Fingerprint {
     /// The fingerprint with the spoof flags set to `spoof` and the spoofed security patch
     /// property set to `SECURITY_PATCH`, so that what Play services read agrees with the patch
     /// level that attestation reports.
-    pub fn with_settings(&self, spoof: &SpoofFlags) -> Fingerprint {
+    pub fn with_settings(&self, spoof: &SpoofFlags) -> Result<Fingerprint, ReplayError> {
+        let invalid = |error: prop::InvalidEntry| ReplayError::Rejected(vec![error.to_string()]);
         let mut file = self.file.clone();
         for (flag, value) in &spoof.values {
-            file.set(flag.key(), if *value { "1" } else { "0" });
+            file.set(flag.key(), if *value { "1" } else { "0" }).map_err(invalid)?;
         }
         if let Some(patch) = self.security_patch() {
-            file.set(Fingerprint::SECURITY_PATCH_PROPERTY, &patch.to_string());
+            file.set(Fingerprint::SECURITY_PATCH_PROPERTY, &patch.to_string()).map_err(invalid)?;
         }
-        Fingerprint { file }
+        Ok(Fingerprint { file })
     }
 
     pub fn report(&self, now: i64) -> FingerprintReport {

@@ -29,7 +29,7 @@ interface Privilege {
     enum class Kind { ROOT, SHIZUKU, SUI }
 
     companion object {
-        /** The engine changes system mounts and components, which only the root user may do. */
+        /** An engine changes the state of the system (files of /data/adb, mounts, processes), which only the root user may do. */
         const val REQUIRED_UID = 0
         const val SHELL_UID = 2000
     }

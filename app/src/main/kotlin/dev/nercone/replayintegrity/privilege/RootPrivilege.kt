@@ -38,7 +38,12 @@ class RootPrivilege : Privilege {
 
     companion object {
         const val SU = "su"
-        const val STATUS_TIMEOUT_MILLIS = 15_000L
+        /**
+         * How long the check of `su` waits. The root manager may ask the user first, and Magisk's
+         * prompt can be set to wait up to 60 seconds; a shorter wait would report an answer given
+         * late as a refusal.
+         */
+        const val STATUS_TIMEOUT_MILLIS = 65_000L
 
         /** Quotes `argument` as one word for a POSIX shell. */
         fun quote(argument: String): String = "'" + argument.replace("'", "'\\''") + "'"

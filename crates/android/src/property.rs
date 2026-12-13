@@ -4,8 +4,8 @@ pub struct SystemProperty;
 #[cfg(target_os = "android")]
 unsafe extern "C" {
     /// Declared in `<sys/system_properties.h>` of bionic. The value buffer must hold
-    /// `PROP_VALUE_MAX` (92) bytes; values of read-only properties may be longer and are
-    /// truncated, which is fine for the short properties read here.
+    /// `PROP_VALUE_MAX` (92) bytes. Read-only properties may have longer values, for which bionic
+    /// gives an error text in place of the value; only short properties are read here.
     pub fn __system_property_get(name: *const std::ffi::c_char, value: *mut std::ffi::c_char) -> std::ffi::c_int;
     /// Declared in `<sys/system_properties.h>` of bionic. Returns 0 on success.
     pub fn __system_property_set(name: *const std::ffi::c_char, value: *const std::ffi::c_char) -> std::ffi::c_int;

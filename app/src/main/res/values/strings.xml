@@ -18,6 +18,8 @@
     <string name="hero_not_set_up_text">Set up downloads a keybox and a fingerprint, configures both modules and installs the boot hook.</string>
     <string name="hero_ready">Ready for STRONG</string>
     <string name="hero_ready_text">The keybox, the fingerprint and both modules are in place, and they are kept valid.</string>
+    <string name="hero_caution">Ready, with warnings</string>
+    <string name="hero_caution_text">The keybox, the fingerprint and both modules are in place, but a warning in the checklist below may keep Play Integrity from STRONG.</string>
     <string name="hero_attention">Needs attention</string>
     <string name="hero_attention_text">Something in the checklist below keeps Play Integrity from reaching STRONG.</string>
     <string name="setup_title">Ways to get root</string>
@@ -49,7 +51,7 @@
     <string name="actions_help_first">Install TEESimulator-RS and Play Integrity Fork first (Attestation tab), then set up.</string>
     <string name="apply_now">Apply now</string>
     <string name="pending_title">Changes not applied yet</string>
-    <string name="pending_text">The targets or spoof flags were changed since the configuration was last applied.</string>
+    <string name="pending_text">Settings of the configuration (the targets, the spoof flags, the removal of keys or the restart) were changed since it was last applied.</string>
     <string name="dismiss">Dismiss</string>
     <string name="show_log">Log</string>
     <string name="cancel">Cancel</string>
@@ -83,6 +85,10 @@
     <string name="summary_restarted">The keystore and Play services were restarted.</string>
     <string name="summary_not_restarted">Nothing was restarted.</string>
     <string name="checklist_title">Checklist</string>
+    <string name="level_ok">OK</string>
+    <string name="level_warning">Warning</string>
+    <string name="level_error">Error</string>
+    <string name="level_neutral">For information</string>
     <string name="check_zygisk">Zygisk</string>
     <string name="check_keybox">Keybox</string>
     <string name="check_fingerprint">Fingerprint</string>
@@ -108,7 +114,6 @@
     <string name="zygisk_missing">Not available: the build spoof cannot load</string>
     <string name="keybox_none">No keybox installed</string>
     <string name="keybox_revoked">Revoked by Google: refresh to replace it</string>
-    <string name="keybox_weak">%1$d of %2$d keys usable: a usable EC key is needed</string>
     <string name="keybox_malformed">The file is not a well-formed keybox, so the keystore reads no key from it. Repair writes it again with its keys.</string>
     <string name="candidate_malformed">Not well-formed: its keys are written as a well-formed keybox when it is installed</string>
     <string name="keybox_partly_revoked">An EC key is usable, but another key is revoked. Refresh to install a keybox without it.</string>
@@ -136,9 +141,7 @@
     <string name="detail_privilege">Privilege</string>
     <string name="detail_last_refresh">Last refresh</string>
     <string name="detail_last_apply">Last applied</string>
-    <string name="last_refresh_problems">%1$s, with %2$d problem(s)</string>
     <string name="refresh_off">Scheduled refresh is off</string>
-    <string name="refresh_every">Refreshed every %1$d hours</string>
     <string name="log">Engine log</string>
     <string name="log_empty">The last operation logged nothing.</string>
     <string name="device_title">This device</string>
@@ -290,6 +293,8 @@
     <string name="settings_notify_failures">Notify failures</string>
     <string name="settings_notify_failures_help">Tell when a repair after a boot or a scheduled refresh fails.</string>
     <string name="settings_notify_denied">Notifications are not allowed for this application.</string>
+    <string name="settings_notify_open">Allow notifications</string>
+    <string name="settings_notify_open_help">Opens the notification settings of this application.</string>
     <string name="settings_about">About</string>
     <string name="settings_version">Version %1$s, engine %2$s</string>
     <string name="settings_store_title">Engine store</string>
@@ -444,5 +449,17 @@
     <plurals name="every_hours">
         <item quantity="one">Every hour</item>
         <item quantity="other">Every %1$d hours</item>
+    </plurals>
+    <plurals name="keybox_weak">
+        <item quantity="one">%1$d of %2$d key usable: a usable EC key is needed</item>
+        <item quantity="other">%1$d of %2$d keys usable: a usable EC key is needed</item>
+    </plurals>
+    <plurals name="last_refresh_problems">
+        <item quantity="one">%1$s, with %2$d problem</item>
+        <item quantity="other">%1$s, with %2$d problems</item>
+    </plurals>
+    <plurals name="refresh_every">
+        <item quantity="one">Refreshed every hour</item>
+        <item quantity="other">Refreshed every %1$d hours</item>
     </plurals>
 </resources>

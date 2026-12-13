@@ -3,7 +3,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -55,6 +55,8 @@ impl SystemCommand {
     /// is starting; the engine must not hang with them.
     pub const TIMEOUT: Duration = Duration::from_secs(120);
     pub const POLL_INTERVAL: Duration = Duration::from_millis(20);
+    /// How long a killed program is waited for.
+    pub const KILL_WAIT: Duration = Duration::from_secs(5);
 
     /// Runs `program` and returns its output, whatever its exit status. A program that runs
     /// longer than `SystemCommand::TIMEOUT` is killed, and reported as failed.
@@ -90,12 +92,16 @@ impl SystemCommand {
             .map_err(spawn)?;
         let started = Instant::now();
         let status = loop {
-            if let Some(status) = child.try_wait().map_err(spawn)? {
-                break Some(status);
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {}
+                Err(error) => {
+                    SystemCommand::end(&mut child);
+                    return Err(spawn(error));
+                }
             }
             if started.elapsed() > SystemCommand::TIMEOUT {
-                let _ = child.kill();
-                let _ = child.wait();
+                SystemCommand::end(&mut child);
                 break None;
             }
             thread::sleep(SystemCommand::POLL_INTERVAL);
@@ -118,6 +124,17 @@ impl SystemCommand {
         }
     }
 
+    /// Kills `child` and waits up to `SystemCommand::KILL_WAIT` for it to end. A child in an
+    /// uninterruptible sleep does not end on `SIGKILL` until the sleep ends; it is left then,
+    /// rather than waited for without end, and the system reaps it when this process ends.
+    fn end(child: &mut Child) {
+        let _ = child.kill();
+        let started = Instant::now();
+        while matches!(child.try_wait(), Ok(None)) && started.elapsed() < SystemCommand::KILL_WAIT {
+            thread::sleep(SystemCommand::POLL_INTERVAL);
+        }
+    }
+
     /// The command as one line of text, for error messages. An argument that is not UTF-8
     /// stands as its lossy form: the user must see something of what was tried.
     fn command_line<A: AsRef<OsStr>>(program: &OsStr, arguments: &[A]) -> String {
@@ -129,12 +146,26 @@ impl SystemCommand {
         line
     }
 
-    /// A new, empty file that no longer has a name: it disappears when it is closed.
+    /// A new, empty file that no longer has a name: it disappears when it is closed. Only the
+    /// user of this process may open it while it is created (mode 0600): the temporary directory
+    /// of a root process is often `/data/local/tmp`, which the shell user owns. Where the kernel
+    /// and the file system can, the file never has a name at all (`O_TMPFILE`), so that no other
+    /// process can take the names it would use and make every command fail.
     pub fn scratch_file() -> io::Result<File> {
+        use std::os::unix::fs::OpenOptionsExt;
         let directory = std::env::temp_dir();
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            use rustix::fs::{Mode, OFlags};
+            let flags = OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC;
+            if let Ok(descriptor) = rustix::fs::open(&directory, flags, Mode::from_raw_mode(0o600)) {
+                return Ok(File::from(descriptor));
+            }
+        }
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |duration| duration.subsec_nanos());
         for attempt in 0..100u32 {
-            let path = directory.join(format!(".android-command-{}-{attempt}", std::process::id()));
-            match OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
+            let path = directory.join(format!(".android-command-{}-{nanos}-{attempt}", std::process::id()));
+            match OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path) {
                 Ok(file) => {
                     fs::remove_file(&path)?;
                     return Ok(file);

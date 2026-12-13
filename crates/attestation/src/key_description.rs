@@ -116,7 +116,8 @@ impl AuthorizationList {
             if field.tag.class != der::TagClass::ContextSpecific || !field.tag.constructed {
                 return Err(AttestationError::Structure("an authorization is not an explicitly tagged value"));
             }
-            // DER orders the fields of a SEQUENCE by their tags; each appears once.
+            // Every version of the schema lists the fields of an AuthorizationList in ascending
+            // order of their tags, and a SEQUENCE keeps the order of its definition; each appears once.
             if previous.is_some_and(|previous| previous >= field.tag.number) {
                 return Err(AttestationError::Structure("the authorizations are not in order of their tags"));
             }
