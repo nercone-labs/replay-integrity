@@ -3,6 +3,7 @@ name = "der"
 description = "A reader of ASN.1 Distinguished Encoding Rules (DER, ITU-T X.690) data"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
 publish.workspace = true

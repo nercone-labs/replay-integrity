@@ -3,6 +3,7 @@ name = "android"
 description = "Android system interfaces: system properties, the font service, the package manager and the package list, processes, their capabilities and control groups, the keys of the keystore, and watches of files"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
 publish.workspace = true

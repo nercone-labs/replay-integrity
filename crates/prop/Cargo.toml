@@ -3,6 +3,7 @@ name = "prop"
 description = "Line-based key=value property files that keep their comments and order when edited"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
 publish.workspace = true

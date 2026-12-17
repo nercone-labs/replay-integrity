@@ -3,6 +3,7 @@ name = "attestation"
 description = "Android key attestation: the attestation extension, the trust anchors of Google, the certificate status list, and checks of certificate chains"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
 publish.workspace = true

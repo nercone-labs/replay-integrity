@@ -53,9 +53,6 @@ jobs:
         **/tests
         app/src/test
       test-rust: true
-      # The engine is built only by this workflow, with the stable toolchain, and
-      # is not published as a crate, so it declares no rust-version to check.
-      rust-msrv: false
       test-rust-deny: true
       test-osv: true
       test-android: true

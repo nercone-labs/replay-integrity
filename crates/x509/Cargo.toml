@@ -3,6 +3,7 @@ name = "x509"
 description = "X.509 certificates (RFC 5280), their public keys, and PEM text encoding (RFC 7468)"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
 publish.workspace = true
