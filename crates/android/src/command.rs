@@ -60,36 +60,39 @@ impl SystemCommand {
 
     /// Runs `program` and returns its output, whatever its exit status. A program that runs
     /// longer than `SystemCommand::TIMEOUT` is killed, and reported as failed.
+    pub fn output<P: AsRef<OsStr>, A: AsRef<OsStr>>(program: P, arguments: &[A]) -> Result<CommandOutput, CommandError> {
+        let mut command = Command::new(program);
+        command.args(arguments);
+        SystemCommand::output_within(command, SystemCommand::TIMEOUT)
+    }
+
+    /// Runs `program` like `SystemCommand::output`, as the user `uid` and the group `gid`. Only
+    /// root may run a program as another user. The standard library clears the supplementary
+    /// groups first when the caller may (`CAP_SETGID`); without that capability, the change of
+    /// group to anything but the caller's own fails, and so does the command.
+    pub fn output_as<P: AsRef<OsStr>, A: AsRef<OsStr>>(uid: u32, gid: u32, program: P, arguments: &[A]) -> Result<CommandOutput, CommandError> {
+        let mut command = Command::new(program);
+        command.args(arguments).uid(uid).gid(gid);
+        SystemCommand::output_within(command, SystemCommand::TIMEOUT)
+    }
+
+    /// Runs `command` and returns its output, whatever its exit status. A command that runs
+    /// longer than `timeout` is killed, and reported as failed. The program, its arguments, its
+    /// user and its environment are taken from `command`; its standard input is replaced by
+    /// `/dev/null`, and its outputs are collected.
     ///
     /// The output goes to unlinked temporary files rather than pipes, so that no thread is
     /// needed to drain them: callers may change their mount namespace afterwards, which the
-    /// kernel only allows in a single-threaded process.
-    pub fn output<P: AsRef<OsStr>, A: AsRef<OsStr>>(program: P, arguments: &[A]) -> Result<CommandOutput, CommandError> {
-        let program = program.as_ref();
-        SystemCommand::output_of(Command::new(program), program, arguments)
-    }
-
-    /// Runs `program` like `SystemCommand::output`, as the user `uid` and the group `gid`.
-    /// Only root may run a program as another user; when root does, the standard library also
-    /// clears the supplementary groups, so the program has the rights of that user alone.
-    pub fn output_as<P: AsRef<OsStr>, A: AsRef<OsStr>>(uid: u32, gid: u32, program: P, arguments: &[A]) -> Result<CommandOutput, CommandError> {
-        let program = program.as_ref();
-        let mut command = Command::new(program);
-        command.uid(uid).gid(gid);
-        SystemCommand::output_of(command, program, arguments)
-    }
-
-    fn output_of<A: AsRef<OsStr>>(mut command: Command, program: &OsStr, arguments: &[A]) -> Result<CommandOutput, CommandError> {
-        let spawn = |source| CommandError::Spawn { program: program.to_string_lossy().into_owned(), source };
+    /// kernel only allows in a single-threaded process. A child that the program leaves running
+    /// with the outputs open cannot hold the caller either, as it could with a pipe.
+    pub fn output_within(mut command: Command, timeout: Duration) -> Result<CommandOutput, CommandError> {
+        let program = command.get_program().to_string_lossy().into_owned();
+        let line = SystemCommand::command_line(command.get_program(), &command.get_args().collect::<Vec<_>>());
+        let spawn = |source| CommandError::Spawn { program: program.clone(), source };
         let mut stdout = SystemCommand::scratch_file().map_err(spawn)?;
         let mut stderr = SystemCommand::scratch_file().map_err(spawn)?;
-        let mut child = command
-            .args(arguments)
-            .stdin(Stdio::null())
-            .stdout(stdout.try_clone().map_err(spawn)?)
-            .stderr(stderr.try_clone().map_err(spawn)?)
-            .spawn()
-            .map_err(spawn)?;
+        let mut child =
+            command.stdin(Stdio::null()).stdout(stdout.try_clone().map_err(spawn)?).stderr(stderr.try_clone().map_err(spawn)?).spawn().map_err(spawn)?;
         let started = Instant::now();
         let status = loop {
             match child.try_wait() {
@@ -100,7 +103,7 @@ impl SystemCommand {
                     return Err(spawn(error));
                 }
             }
-            if started.elapsed() > SystemCommand::TIMEOUT {
+            if started.elapsed() > timeout {
                 SystemCommand::end(&mut child);
                 break None;
             }
@@ -116,11 +119,7 @@ impl SystemCommand {
         let stderr = read(&mut stderr).map_err(spawn)?;
         match status {
             Some(status) => Ok(CommandOutput { status: status.code(), stdout, stderr }),
-            None => Err(CommandError::Failed {
-                command: SystemCommand::command_line(program, arguments),
-                status: None,
-                output: format!("did not finish within {} seconds", SystemCommand::TIMEOUT.as_secs()),
-            }),
+            None => Err(CommandError::Failed { command: line, status: None, output: format!("did not finish within {timeout:?}") }),
         }
     }
 

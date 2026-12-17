@@ -210,3 +210,121 @@ fn an_rsa_key_with_a_negative_or_zero_modulus_or_exponent_is_rejected() {
     assert!(matches!(PublicKey::from_rsa_public_key(&zero_exponent), Err(X509Error::Structure(_))));
     assert!(matches!(PrivateKey::from_pkcs1(&private_with_negative_modulus), Err(X509Error::Structure(_))));
 }
+
+#[test]
+fn an_elliptic_curve_point_is_one_of_the_encodings_of_sec_1() {
+    // RFC 5480 2.2 and SEC 1 2.3.3: 0x04 then two coordinates of one length, or 0x02/0x03 then
+    // one coordinate. The point at infinity, an empty point and an unknown form are no key.
+    assert_eq!(PublicKey::ec_point(&[0x04, 0x01, 0x02]).unwrap(), [0x04, 0x01, 0x02]);
+    assert!(PublicKey::ec_point(&[0x02, 0x01]).is_ok());
+    assert!(PublicKey::ec_point(&[0x03, 0x01]).is_ok());
+    for invalid in [&[][..], &[0x00], &[0x04], &[0x04, 0x01], &[0x02], &[0x05, 0x01, 0x02]] {
+        assert!(matches!(PublicKey::ec_point(invalid), Err(X509Error::Structure(_))), "{invalid:02x?}");
+    }
+}
+
+/// An ECPrivateKey (RFC 5915 3) of version 1, a private value 1 and `public_key` as the
+/// contents of its `[1] publicKey` BIT STRING.
+fn sec1_with_public_key(bit_string: &[u8]) -> Vec<u8> {
+    let mut contents = vec![0x02, 0x01, 0x01, 0x04, 0x01, 0x01];
+    contents.extend_from_slice(&[0xa1, bit_string.len() as u8 + 2, 0x03, bit_string.len() as u8]);
+    contents.extend_from_slice(bit_string);
+    der_sequence(&contents)
+}
+
+#[test]
+fn the_public_key_of_an_ec_private_key_is_a_whole_point() {
+    // RFC 5915 3 and RFC 5480 2.2: the publicKey is the encoded point as a BIT STRING of whole
+    // bytes; a point with unused bits, or no point, names no key to match a certificate with.
+    let whole = PrivateKey::from_sec1(&sec1_with_public_key(&[0x00, 0x04, 0x01, 0x02]), None).unwrap();
+    assert_eq!(whole, PrivateKey::EC { curve: None, public_point: Some(vec![0x04, 0x01, 0x02]) });
+    assert!(matches!(PrivateKey::from_sec1(&sec1_with_public_key(&[0x01, 0x04, 0x01, 0x02]), None), Err(X509Error::Structure(_))));
+    assert!(matches!(PrivateKey::from_sec1(&sec1_with_public_key(&[0x00]), None), Err(X509Error::Structure(_))));
+    // An empty point never matches the empty point of a certificate.
+    assert!(
+        PublicKey::from_subject_public_key_info(&der_sequence(&[
+            0x30, 0x09, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, // id-ecPublicKey
+            0x03, 0x01, 0x00, // a BIT STRING without a point
+        ]))
+        .is_err()
+    );
+}
+
+/// The fields of an RSAPrivateKey (RFC 8017 A.1.2) after its version: a modulus, an exponent
+/// and the six private components, all small positive numbers.
+const RSA_PRIVATE_FIELDS: [u8; 24] =
+    [0x02, 0x01, 0x7b, 0x02, 0x01, 0x03, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01];
+
+fn rsa_private_key(version: u8, other_primes: Option<&[u8]>) -> Vec<u8> {
+    let mut contents = vec![0x02, 0x01, version];
+    contents.extend_from_slice(&RSA_PRIVATE_FIELDS);
+    if let Some(primes) = other_primes {
+        contents.extend_from_slice(&[0x30, primes.len() as u8]);
+        contents.extend_from_slice(primes);
+    }
+    der_sequence(&contents)
+}
+
+#[test]
+fn the_version_of_an_rsa_private_key_says_whether_other_primes_follow() {
+    // RFC 8017 A.1.2: version 0 (two-prime) has no otherPrimeInfos; version 1 (multi-prime)
+    // has one of at least one OtherPrimeInfo (SIZE(1..MAX)).
+    let info = [0x30, 0x09, 0x02, 0x01, 0x05, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01];
+    assert!(PrivateKey::from_pkcs1(&rsa_private_key(0, None)).is_ok());
+    assert!(PrivateKey::from_pkcs1(&rsa_private_key(1, Some(&info))).is_ok());
+    assert!(PrivateKey::from_pkcs1(&rsa_private_key(0, Some(&info))).is_err());
+    assert!(PrivateKey::from_pkcs1(&rsa_private_key(1, None)).is_err());
+    assert!(PrivateKey::from_pkcs1(&rsa_private_key(1, Some(&[]))).is_err());
+    assert!(PrivateKey::from_pkcs1(&rsa_private_key(2, None)).is_err());
+}
+
+#[test]
+fn the_private_components_of_an_rsa_key_are_integers() {
+    // RFC 8017 A.1.2: each component is an INTEGER; an INTEGER without contents is none (X.690
+    // 8.3.1).
+    let mut contents = vec![0x02, 0x01, 0x00];
+    contents.extend_from_slice(&RSA_PRIVATE_FIELDS[..21]);
+    contents.extend_from_slice(&[0x02, 0x00]);
+    assert!(PrivateKey::from_pkcs1(&der_sequence(&contents)).is_err());
+}
+
+#[test]
+fn the_private_components_of_an_rsa_key_may_be_encoded_loosely() {
+    // The private components are never used: one encoded in more bytes than DER allows (a
+    // valid BER INTEGER, X.690 8.3.2) does not make the key, and so the keybox, unreadable.
+    let mut contents = vec![0x02, 0x01, 0x00];
+    contents.extend_from_slice(&RSA_PRIVATE_FIELDS[..21]);
+    contents.extend_from_slice(&[0x02, 0x02, 0x00, 0x01]);
+    assert_eq!(PrivateKey::from_pkcs1(&der_sequence(&contents)).unwrap(), PrivateKey::RSA { modulus: vec![0x7b], exponent: vec![0x03] });
+}
+
+#[test]
+fn a_name_has_no_empty_relative_distinguished_name() {
+    // RFC 5280 4.1.2.4: RelativeDistinguishedName ::= SET SIZE (1..MAX) OF AttributeTypeAndValue.
+    let empty_rdn = der::Element::parse(&[0x30, 0x02, 0x31, 0x00]).unwrap();
+    assert!(Name::from_element(&empty_rdn).is_err());
+    // An empty RDNSequence is a valid, empty name.
+    let empty_name = der::Element::parse(&[0x30, 0x00]).unwrap();
+    assert!(Name::from_element(&empty_name).unwrap().attributes().unwrap().is_empty());
+}
+
+#[test]
+fn a_list_of_extensions_is_not_empty() {
+    // RFC 5280 4.1: Extensions ::= SEQUENCE SIZE (1..MAX) OF Extension.
+    assert!(Certificate::parse_extensions(der::Reader::new(&[])).is_err());
+    // One extension, basicConstraints with an empty SEQUENCE, is a list.
+    let extension = [0x30, 0x07, 0x06, 0x03, 0x55, 0x1d, 0x13, 0x04, 0x00];
+    assert_eq!(Certificate::parse_extensions(der::Reader::new(&extension)).unwrap().len(), 1);
+}
+
+#[test]
+fn a_pem_label_follows_the_grammar_of_rfc_7468() {
+    // RFC 7468 3: label = [ labelchar *( ["-" / SP] labelchar ) ], labelchar = %x21-2C / %x2E-7E.
+    for label in ["", "CERTIFICATE", "EC PRIVATE KEY", "X509 CRL", "A-B", "a,b"] {
+        assert!(Pem::is_label(label), "{label:?}");
+    }
+    for label in ["-A", "A-", " A", "A ", "A--B", "A  B", "A -B", "A\tB", "É"] {
+        assert!(!Pem::is_label(label), "{label:?}");
+    }
+    assert!(Pem::parse_all("-----BEGIN A--B-----\nAA==\n-----END A--B-----\n").is_err());
+}

@@ -127,3 +127,60 @@ fn a_sequence_reads_its_elements_in_order() {
     // A truncated element is rejected.
     assert_eq!(Element::parse(&[0x30, 0x06, 0x02, 0x01]), Err(DERError::Truncated));
 }
+
+#[test]
+fn the_universal_tag_zero_is_refused() {
+    // 8.1.5 and 10.1: the universal tag number 0 is reserved for the end-of-contents octets of
+    // the indefinite form, which DER never uses, so it introduces no element.
+    assert_eq!(Reader::parse_tag(&[0x00]), Err(DERError::InvalidTag));
+    assert_eq!(Element::parse(&[0x00, 0x00]).map(|element| element.tag), Err(DERError::InvalidTag));
+    // Number 0 of the other classes is an ordinary tag: [0] and [APPLICATION 0].
+    assert_eq!(Reader::parse_tag(&[0x80]).unwrap().0.number, 0);
+    assert_eq!(Reader::parse_tag(&[0xa0]).unwrap().0.class, TagClass::ContextSpecific);
+    assert_eq!(Reader::parse_tag(&[0x40]).unwrap().0.class, TagClass::Application);
+}
+
+#[test]
+fn times_refuse_what_der_and_rfc_5280_rule_out() {
+    // X.690 11.7 and 11.8 with RFC 5280 4.1.2.5: seconds are present, the zone is "Z", and
+    // GeneralizedTime carries no fraction of a second.
+    assert!(Time::from_generalized_time(b"20260206123456.5Z").is_err());
+    assert!(Time::from_generalized_time(b"202602061234Z").is_err());
+    assert!(Time::from_generalized_time(b"20260206123456").is_err());
+    assert!(Time::from_generalized_time(b"20260206123456ZZ").is_err());
+    assert!(Time::from_utc_time(b"700101000000").is_err());
+    assert!(Time::from_utc_time(b"700101000000+0000").is_err());
+    // Every digit is a decimal digit.
+    assert!(Time::from_utc_time(b"7001010000+0Z").is_err());
+    assert!(Time::from_generalized_time(b"2026020612345 Z").is_err());
+    // Calendar fields out of range: month 13, hour 24, minute 60, second 60.
+    assert!(Time::from_generalized_time(b"20261301000000Z").is_err());
+    assert!(Time::from_generalized_time(b"20260101240000Z").is_err());
+    assert!(Time::from_generalized_time(b"20260101006000Z").is_err());
+    assert!(Time::from_generalized_time(b"20260101000060Z").is_err());
+    // February 29 exists in a leap year only.
+    assert!(Time::from_generalized_time(b"20240229000000Z").is_ok());
+    assert!(Time::from_generalized_time(b"20260229000000Z").is_err());
+}
+
+#[test]
+fn an_integer_tells_its_sign_and_zero() {
+    // 8.3.3: two's complement; the sign is the top bit of the first byte.
+    let negative = Element::parse(&[0x02, 0x01, 0x80]).unwrap().integer().unwrap();
+    assert!(negative.is_negative() && !negative.is_zero());
+    let zero = Element::parse(&[0x02, 0x01, 0x00]).unwrap().integer().unwrap();
+    assert!(!zero.is_negative() && zero.is_zero());
+    let positive = Element::parse(&[0x02, 0x02, 0x00, 0x80]).unwrap().integer().unwrap();
+    assert!(!positive.is_negative() && !positive.is_zero());
+    // A value built by hand without contents is neither negative nor anything but zero, and
+    // never panics.
+    let empty = Integer { bytes: &[] };
+    assert!(!empty.is_negative() && empty.is_zero());
+}
+
+#[test]
+fn an_element_requires_its_tag() {
+    let element = Element::parse(&[0x05, 0x00]).unwrap();
+    assert_eq!(element.require(Tag::NULL), Ok(()));
+    assert!(matches!(element.require(Tag::INTEGER), Err(DERError::UnexpectedTag { .. })));
+}

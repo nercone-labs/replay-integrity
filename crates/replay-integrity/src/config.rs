@@ -156,7 +156,7 @@ pub struct Settings {
     /// Which outdated persisted keys a repair removes.
     pub key_removal: KeyRemovalSettings,
     /// Whether a restart also ends every background application (`ActivityManager::kill_background`),
-    /// besides the Play processes that Play Integrity needs restarted (`REFRESH_PROCESSES`).
+    /// besides the Play processes that Play Integrity needs restarted (`Engine::REFRESH_PROCESSES`).
     pub end_background_applications: bool,
 }
 

@@ -2,6 +2,8 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use crate::PackageList;
+
 /// The control groups (cgroups) of processes, as far as Android uses them to manage
 /// applications.
 ///
@@ -27,7 +29,7 @@ impl ControlGroup {
     /// The first application ID: the IDs below it, in every user, belong to the system.
     pub const FIRST_APPLICATION_UID: u32 = 10000;
     /// The range of IDs of each user: the ID of a process is `user * PER_USER_RANGE + app ID`.
-    pub const PER_USER_RANGE: u32 = 100000;
+    pub const PER_USER_RANGE: u32 = PackageList::PER_USER_RANGE;
 
     /// Whether `path` is the group of an application process: it holds `uid_<uid>` followed by
     /// `pid_<pid>`, and `uid` is that of an application of any user. libprocessgroup makes the
@@ -38,8 +40,7 @@ impl ControlGroup {
         };
         let components: Vec<&str> = path.split('/').collect();
         components.windows(2).any(|pair| {
-            number(pair[0], "uid_").is_some_and(|uid| uid % ControlGroup::PER_USER_RANGE >= ControlGroup::FIRST_APPLICATION_UID)
-                && number(pair[1], "pid_").is_some()
+            number(pair[0], "uid_").is_some_and(|uid| PackageList::app_id(uid) >= ControlGroup::FIRST_APPLICATION_UID) && number(pair[1], "pid_").is_some()
         })
     }
 

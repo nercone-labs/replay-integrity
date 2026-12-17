@@ -1,8 +1,11 @@
 package dev.nercone.replayintegrity.ui
 
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -269,24 +272,25 @@ object SettingsScreen {
         }
         editing?.takeIf { it <= sources.size }?.let { index ->
             // Keyed by the position edited, so that the draft of one source never carries over to another.
-            key(index) { KeyboxSourceDialog(
-                source = sources.getOrNull(index),
-                others = sources.filterIndexed { i, _ -> i != index }.map { it.url },
-                onSave = { saved ->
-                    val list = if (index < sources.size) sources.mapIndexed { i, s -> if (i == index) saved else s } else sources + saved
-                    model.configure { it.copy(keyboxSources = list) }
-                    editing = null
-                },
-                onRemove = if (index < sources.size) {
-                    {
-                        model.configure { it.copy(keyboxSources = sources.filterIndexed { i, _ -> i != index }) }
+            key(index) {
+                KeyboxSourceDialog(
+                    source = sources.getOrNull(index),
+                    others = sources.filterIndexed { i, _ -> i != index }.map { it.url },
+                    onSave = { saved ->
+                        model.saveKeyboxSource(index, saved)
                         editing = null
-                    }
-                } else {
-                    null
-                },
-                onDismiss = { editing = null },
-            ) }
+                    },
+                    onRemove = if (index < sources.size) {
+                        {
+                            model.removeKeyboxSource(index)
+                            editing = null
+                        }
+                    } else {
+                        null
+                    },
+                    onDismiss = { editing = null },
+                )
+            }
         }
     }
 
@@ -417,12 +421,28 @@ object SettingsScreen {
             }
             if (denied) {
                 Widgets.Item(1, 2, stringResource(R.string.settings_notify_open), stringResource(R.string.settings_notify_open_help), Icons.Default.Notifications) {
-                    context.startActivity(
-                        Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
+                    openNotificationSettings(context)
                 }
+            }
+        }
+    }
+
+    /**
+     * Opens the system's notification settings of this application, or, on a system without
+     * that page, the application's details, from which they are reached. A system with neither
+     * leaves nothing to open, which must not end the application.
+     */
+    fun openNotificationSettings(context: Context) {
+        val pages = listOf(
+            Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName),
+            Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)),
+        )
+        for (page in pages) {
+            try {
+                context.startActivity(page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return
+            } catch (_: ActivityNotFoundException) {
+                // The next page, if any.
             }
         }
     }

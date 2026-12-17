@@ -53,7 +53,7 @@ pub struct KeyboxKey {
 impl KeyboxKey {
     /// Whether the private key belongs to the first certificate (see `PrivateKey::matches`).
     pub fn matches_certificate(&self) -> Option<bool> {
-        self.certificates.first().and_then(|certificate| self.private_key.matches(&certificate.public_key()))
+        self.certificates.first().and_then(|certificate| self.private_key.matches(certificate.public_key()))
     }
 }
 
@@ -253,6 +253,17 @@ impl KeyboxDocument {
             .filter(|keybox| !keybox.keys.is_empty())
             .collect();
         KeyboxDocument { keyboxes, defect: self.defect.clone() }
+    }
+
+    /// The document with only the keys whose positions in `keys` are in `indices`; a keybox
+    /// left without keys is left out.
+    pub fn select_keys(&self, indices: &[usize]) -> KeyboxDocument {
+        let mut index = 0;
+        self.retain_keys(|_| {
+            let keep = indices.contains(&index);
+            index += 1;
+            keep
+        })
     }
 
     /// The document as a well-formed keybox, in the layout of the format's own documents: the

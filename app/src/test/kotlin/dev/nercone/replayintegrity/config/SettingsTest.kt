@@ -158,4 +158,63 @@ class SettingsTest {
         assertTrue(engine.endBackgroundApplications)
         assertEquals(KeyRemoval.WHEN_UNUSABLE, engine.keyRemoval.applications)
     }
+
+    @Test
+    fun theEngineNeverReceivesWhatItRefuses() {
+        // The engine refuses settings that name a package that is not a package name or override
+        // a flag it does not know; a document of another version may hold either.
+        val values = Settings.Values(
+            extraPackages = listOf("com.example.bank", "not a package", "single"),
+            excludedPackages = listOf("com.game", "../etc"),
+            spoofOverrides = mapOf("spoofProvider" to true, "spoofOfALaterVersion" to false),
+        )
+        val engine = values.engine()
+        assertEquals(listOf("com.example.bank"), engine.extraPackages)
+        assertEquals(listOf("com.game"), engine.excludedPackages)
+        assertEquals(mapOf("spoofProvider" to true), engine.overrides())
+    }
+
+    @Test
+    fun packageNamesAreThoseTheEngineAccepts() {
+        for (name in listOf("com.example", "a.b", "com.google.android.gms", "Com.Example_1.a2")) assertTrue(name, dev.nercone.replayintegrity.engine.EngineSettings.isPackageName(name))
+        for (name in listOf("", "com", "com.", ".com", "1com.example", "com.1example", "com.exa-mple", "com..example", "com.example\nevil.app", "com.example ")) {
+            assertTrue(name, !dev.nercone.replayintegrity.engine.EngineSettings.isPackageName(name))
+        }
+    }
+
+    @Test
+    fun anInstallRestartsOnlyWhenRestartsAreAllowed() {
+        val setUp = Settings.Values(applied = true)
+        assertTrue("a changed file", setUp.restartsAfterInstall(changed = true))
+        assertTrue("an earlier install that was not applied", setUp.copy(restartPending = true).restartsAfterInstall(changed = false))
+        assertTrue("the first set up", Settings.Values(applied = false).restartsAfterInstall(changed = false))
+        assertTrue("an unchanged device re-applies quietly", !setUp.restartsAfterInstall(changed = false))
+        for (values in listOf(setUp, setUp.copy(restartPending = true), Settings.Values(applied = false))) {
+            assertTrue("restarts not allowed", !values.copy(restartOnChange = false).restartsAfterInstall(changed = true))
+        }
+    }
+
+    @Test
+    fun aRestartStaysPendingUntilAnApplyRestarts() {
+        val pending = Settings.Values(applied = true, restartPending = true)
+        assertTrue("an apply without a restart", pending.pendsRestartAfterApply(restarted = false))
+        assertTrue("an apply that restarted", !pending.pendsRestartAfterApply(restarted = true))
+        assertTrue("restarts not allowed", !pending.copy(restartOnChange = false).pendsRestartAfterApply(restarted = false))
+        assertTrue("nothing pending", !pending.copy(restartPending = false).pendsRestartAfterApply(restarted = false))
+    }
+
+    @Test
+    fun theHookIsReinstalledAfterAnUpdateOnlyWhereItWasSetUpOrInstalled() {
+        assertTrue("set up", Settings.Values(applied = true).reinstallsHook)
+        assertTrue("installed before, e.g. by a repair before Set up", Settings.Values(hookInstalled = true).reinstallsHook)
+        assertTrue("never set up nor installed", !Settings.Values().reinstallsHook)
+    }
+
+    @Test
+    fun whetherTheHookWasInstalledIsStoredButReinstallsHookIsNot() {
+        val text = json.encodeToString(Settings.Values.serializer(), Settings.Values(hookInstalled = true))
+        assertTrue(text, text.contains("\"hookInstalled\":true"))
+        assertTrue(text, !text.contains("reinstallsHook"))
+        assertTrue(json.decodeFromString(Settings.Values.serializer(), text).hookInstalled)
+    }
 }

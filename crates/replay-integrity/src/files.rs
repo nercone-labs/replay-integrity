@@ -14,6 +14,8 @@ impl Files {
     /// The suffix of temporary files. It does not end in `.xml`, `.txt` or `.prop`, so that
     /// programs that watch a directory for such files do not read a file being written.
     pub const TEMPORARY_SUFFIX: &'static str = ".replay-tmp";
+    /// The permissions of a file while it is written.
+    pub const WRITING_MODE: u32 = 0o600;
 
     /// Writes `bytes` to `path` with `mode`: a temporary file in the same directory is written,
     /// synchronized and renamed over `path`, so readers see the old or the new file, never a
@@ -25,9 +27,12 @@ impl Files {
         let temporary = path.with_file_name(format!("{}.{}{}", name.to_string_lossy(), std::process::id(), Files::TEMPORARY_SUFFIX));
         let result = (|| -> io::Result<()> {
             let _ = fs::remove_file(&temporary);
-            let mut file = OpenOptions::new().write(true).create_new(true).mode(mode).open(&temporary)?;
+            // Readable and writable by the owner only until it is written whole: a part of a
+            // boot script left by a crash is never executable, as root managers run every
+            // executable file of their script directories.
+            let mut file = OpenOptions::new().write(true).create_new(true).mode(Files::WRITING_MODE).open(&temporary)?;
             file.write_all(bytes)?;
-            // The mode given to `open` is reduced by the umask; set it exactly.
+            // Set exactly: a mode given to `open` would be reduced by the umask.
             file.set_permissions(fs::Permissions::from_mode(mode))?;
             file.sync_all()?;
             fs::rename(&temporary, path)?;
@@ -46,7 +51,7 @@ impl Files {
     /// Removes the temporary files of `path` that processes which no longer run left behind
     /// (a writer killed between writing and renaming). Best effort: a file that cannot be
     /// listed or removed is left alone, and so is that of a running process.
-    fn remove_orphans(path: &Path) {
+    pub fn remove_orphans(path: &Path) {
         let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else { return };
         let prefix = format!("{}.", name.to_string_lossy());
         let Ok(entries) = fs::read_dir(directory) else { return };

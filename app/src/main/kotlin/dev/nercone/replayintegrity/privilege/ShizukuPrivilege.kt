@@ -5,11 +5,9 @@ import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
-import kotlin.coroutines.resume
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -100,19 +98,24 @@ class ShizukuPrivilege(val context: Context) : Privilege {
         return status()
     }
 
-    /** Waits until the Shizuku binder is received, for example right after boot. */
-    suspend fun awaitBinder(timeoutMillis: Long): Boolean = Shizuku.pingBinder() || withTimeoutOrNull(timeoutMillis) {
-        suspendCancellableCoroutine { continuation ->
-            val listener = object : Shizuku.OnBinderReceivedListener {
-                override fun onBinderReceived() {
-                    Shizuku.removeBinderReceivedListener(this)
-                    if (continuation.isActive) continuation.resume(true)
-                }
-            }
-            Shizuku.addBinderReceivedListenerSticky(listener)
-            continuation.invokeOnCancellation { Shizuku.removeBinderReceivedListener(listener) }
+    /**
+     * Waits until the Shizuku binder is received, for example right after boot, for
+     * `timeoutMillis` at most. The listener is removed after the wait rather than from its own
+     * callback: Shizuku calls a listener added while the binder is there before it adds it to its
+     * list, and calls listeners on the main thread while it walks that list, so a listener that
+     * removed itself would stay registered in the first case and break the walk in the second.
+     */
+    suspend fun awaitBinder(timeoutMillis: Long): Boolean {
+        if (Shizuku.pingBinder()) return true
+        val received = CompletableDeferred<Unit>()
+        val listener = Shizuku.OnBinderReceivedListener { received.complete(Unit) }
+        Shizuku.addBinderReceivedListenerSticky(listener)
+        try {
+            return withTimeoutOrNull(timeoutMillis) { received.await() } != null
+        } finally {
+            Shizuku.removeBinderReceivedListener(listener)
         }
-    } == true
+    }
 
     override suspend fun execute(command: List<String>, timeoutMillis: Long): CommandResult {
         val service = connect()
@@ -124,7 +127,11 @@ class ShizukuPrivilege(val context: Context) : Privilege {
                 // released with Shizuku, as the connection of a service that never started
                 // is; keeping it would leave Shizuku holding a connection no call uses, and
                 // every later call would add another. On the main thread, as in `connect`.
+                // Shizuku releases every connection of `arguments` at once, so only the
+                // connection of the service that failed is released: another call may already
+                // have replaced it with a working one.
                 val failed = mutex.withLock {
+                    if (this@ShizukuPrivilege.service !== service) return@withLock null
                     val failed = this@ShizukuPrivilege.connection
                     this@ShizukuPrivilege.connection = null
                     this@ShizukuPrivilege.service = null
@@ -140,6 +147,9 @@ class ShizukuPrivilege(val context: Context) : Privilege {
                 }
                 throw PrivilegeException("the Shizuku service failed", error)
             }
+            // `getInt` gives 0, a success, for a missing exit code: a result without one is a
+            // failure of the service, not a success of the command.
+            if (result == null || !result.containsKey(CommandService.EXIT_CODE)) throw PrivilegeException("the Shizuku service returned no exit code")
             CommandResult(
                 result.getInt(CommandService.EXIT_CODE),
                 result.getString(CommandService.STDOUT).orEmpty(),
@@ -217,7 +227,8 @@ class ShizukuPrivilege(val context: Context) : Privilege {
         const val CONNECT_TIMEOUT_MILLIS = 20_000L
         const val PERMISSION_TIMEOUT_MILLIS = 60_000L
 
-        /** Whether Sui provides the Shizuku interface. Set once by `initialize`. */
+        /** Whether Sui provides the Shizuku interface. Set once by `initialize`, read from any thread. */
+        @Volatile
         var isSui = false
 
         /** Detects Sui; must run once at application start, before Shizuku is used. */

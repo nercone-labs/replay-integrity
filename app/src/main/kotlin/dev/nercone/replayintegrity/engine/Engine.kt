@@ -21,15 +21,12 @@ class Engine(val context: Context) {
     val executable: String = File(context.applicationInfo.nativeLibraryDir, EXECUTABLE).absolutePath
     val json = EngineJson.json
 
-    /**
-     * The directory of the files handed to the engine, created when missing: the system may
-     * clear the cache at any time. It touches the disk, so callers run it off the main thread.
-     */
-    fun directory(): File = File(context.cacheDir, DIRECTORY).apply { mkdirs() }
+    /** The directory of the files handed to the engine, in the cache, which is never backed up. */
+    val directory = EngineDirectory({ File(context.cacheDir, DIRECTORY) })
 
     /** Runs the engine as the application, for checking files. */
     suspend fun <T> run(arguments: List<String>, serializer: KSerializer<T>, timeoutMillis: Long = TIMEOUT_MILLIS): EngineResult<T> =
-        withContext(Dispatchers.IO) { EngineProtocol.read(json, ProcessRunner.run(listOf(executable) + arguments, timeoutMillis), serializer) }
+        withContext(Dispatchers.IO) { EngineProtocol.read(json, ProcessRunner.result(listOf(executable) + arguments, timeoutMillis), serializer) }
 
     /** Runs the engine through `privilege`. */
     suspend fun <T> run(privilege: Privilege, arguments: List<String>, serializer: KSerializer<T>, timeoutMillis: Long = TIMEOUT_MILLIS): EngineResult<T> =
@@ -103,28 +100,7 @@ class Engine(val context: Context) {
 
     /** Writes `settings` for the engine and returns `--settings` with its path. */
     suspend fun settingsArguments(settings: EngineSettings): List<String> =
-        listOf("--settings", write(SETTINGS, json.encodeToString(EngineSettings.serializer(), settings).toByteArray()).absolutePath)
-
-    /** Writes `bytes` to a file named `name` that the engine can read, replacing it whole. */
-    suspend fun write(name: String, bytes: ByteArray): File = write(name) { it.write(bytes) }
-
-    /**
-     * Writes the file `name` with `fill`, which streams into it, so that a large file is never
-     * held in memory whole. The file appears whole or not at all: it is written under another
-     * name first, which is removed when `fill` fails.
-     */
-    suspend fun write(name: String, fill: (java.io.OutputStream) -> Unit): File = withContext(Dispatchers.IO) {
-        val directory = directory()
-        val file = File(directory, name)
-        val temporary = File(directory, "$name.tmp")
-        try {
-            temporary.outputStream().use(fill)
-            if (!temporary.renameTo(file)) throw java.io.IOException("cannot write $file")
-        } finally {
-            temporary.delete()
-        }
-        file
-    }
+        listOf("--settings", directory.write(SETTINGS, json.encodeToString(EngineSettings.serializer(), settings).toByteArray()).absolutePath)
 
     companion object {
         const val EXECUTABLE = "libreplay-integrity.so"

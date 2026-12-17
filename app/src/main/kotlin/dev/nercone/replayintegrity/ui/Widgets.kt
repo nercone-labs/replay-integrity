@@ -673,9 +673,9 @@ object Widgets {
     fun open(handler: UriHandler, uri: String) {
         try {
             handler.openUri(uri)
-        } catch (error: IllegalArgumentException) {
+        } catch (_: IllegalArgumentException) {
             // No activity handles the link.
-        } catch (error: ActivityNotFoundException) {
+        } catch (_: ActivityNotFoundException) {
             // No activity handles the link.
         }
     }

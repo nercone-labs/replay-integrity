@@ -48,4 +48,13 @@ class ProcessRunnerTest {
         assertEquals(0, result.exitCode)
         assertEquals("done\n", result.stdout)
     }
+
+    @Test
+    fun aProcessThatCannotStartIsAResultOfItsOwn() {
+        val missing = "/nonexistent/${System.nanoTime()}/engine"
+        val result = ProcessRunner.result(listOf(missing), 10_000)
+        assertEquals(ProcessRunner.START_FAILURE_EXIT_CODE, result.exitCode)
+        assertEquals("", result.stdout)
+        assertTrue(result.stderr, result.stderr.isNotEmpty())
+    }
 }

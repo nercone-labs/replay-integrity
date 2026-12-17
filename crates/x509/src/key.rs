@@ -31,7 +31,8 @@ impl PublicKey {
             return Err(X509Error::Structure("a public key is not a whole number of bytes"));
         }
         if algorithm.algorithm.is(PublicKey::EC_PUBLIC_KEY) {
-            Ok(PublicKey::EC { curve: PublicKey::named_curve(algorithm.parameters.as_deref())?, point: key.bytes.to_vec() })
+            let point = PublicKey::ec_point(key.bytes)?;
+            Ok(PublicKey::EC { curve: PublicKey::named_curve(algorithm.parameters.as_deref())?, point })
         } else if algorithm.algorithm.is(PublicKey::RSA_ENCRYPTION) {
             PublicKey::from_rsa_public_key(key.bytes)
         } else {
@@ -50,6 +51,37 @@ impl PublicKey {
         }
     }
 
+    /// `bytes` as an encoded elliptic curve point (RFC 5480 2.2, SEC 1 2.3.3): `0x04` and the
+    /// two coordinates of equal length for the uncompressed form, `0x02` or `0x03` and one
+    /// coordinate for the compressed form. The point at infinity (`0x00`) is no public key,
+    /// and an empty or unknown encoding names no point.
+    pub fn ec_point(bytes: &[u8]) -> Result<Vec<u8>, X509Error> {
+        let valid = match bytes {
+            [0x04, coordinates @ ..] => !coordinates.is_empty() && coordinates.len() % 2 == 0,
+            [0x02 | 0x03, coordinate @ ..] => !coordinate.is_empty(),
+            _ => false,
+        };
+        if !valid {
+            return Err(X509Error::Structure("an elliptic curve public key is not an encoded point"));
+        }
+        Ok(bytes.to_vec())
+    }
+
+    /// The magnitude of an INTEGER of an RSA key, which RFC 8017 A.1.1 and A.1.2 require to be
+    /// positive: a DER INTEGER can be negative, and `[0xff]` is the minimal encoding of -1, which
+    /// the magnitude alone would carry into the key; zero is a valid modulus or exponent for no
+    /// key.
+    pub fn rsa_integer(field: &Element) -> Result<Vec<u8>, X509Error> {
+        let integer = field.integer()?;
+        if integer.is_negative() {
+            return Err(X509Error::Structure("an RSA key holds a negative integer"));
+        }
+        if integer.is_zero() {
+            return Err(X509Error::Structure("an RSA key holds a zero integer"));
+        }
+        Ok(integer.magnitude().to_vec())
+    }
+
     /// Parses an RSAPublicKey (RFC 8017 A.1.1).
     pub fn from_rsa_public_key(der: &[u8]) -> Result<PublicKey, X509Error> {
         let key = Element::parse(der)?;
@@ -57,8 +89,8 @@ impl PublicKey {
             return Err(X509Error::Structure("an RSA public key is not a SEQUENCE"));
         }
         let mut fields = key.reader()?;
-        let modulus = positive_magnitude(&fields.expect(Tag::INTEGER)?)?;
-        let exponent = positive_magnitude(&fields.expect(Tag::INTEGER)?)?;
+        let modulus = PublicKey::rsa_integer(&fields.expect(Tag::INTEGER)?)?;
+        let exponent = PublicKey::rsa_integer(&fields.expect(Tag::INTEGER)?)?;
         fields.finish()?;
         Ok(PublicKey::RSA { modulus, exponent })
     }
@@ -149,7 +181,10 @@ impl PrivateKey {
                 let mut inner = explicit.reader()?;
                 let point = inner.expect(Tag::BIT_STRING)?.bit_string()?;
                 inner.finish()?;
-                Some(point.bytes.to_vec())
+                if point.unused_bits != 0 {
+                    return Err(X509Error::Structure("the public key of an EC private key is not a whole number of bytes"));
+                }
+                Some(PublicKey::ec_point(point.bytes)?)
             }
             None => None,
         };
@@ -176,15 +211,24 @@ impl PrivateKey {
         if !matches!(version, Some(0) | Some(1)) {
             return Err(X509Error::Structure("an unknown RSA private key version"));
         }
-        let modulus = positive_magnitude(&fields.expect(Tag::INTEGER)?)?;
-        let exponent = positive_magnitude(&fields.expect(Tag::INTEGER)?)?;
+        let modulus = PublicKey::rsa_integer(&fields.expect(Tag::INTEGER)?)?;
+        let exponent = PublicKey::rsa_integer(&fields.expect(Tag::INTEGER)?)?;
         // The private components d, p, q, exponent1, exponent2 and coefficient are required.
+        // Each must be an INTEGER with contents, which BER requires as well (X.690 8.3.1); a
+        // longer encoding than DER allows is accepted, because the engine never uses these
+        // components and a keybox written by a loose encoder still holds a usable public key.
         for _ in 0..6 {
-            fields.expect(Tag::INTEGER)?;
+            if fields.expect(Tag::INTEGER)?.contents.is_empty() {
+                return Err(X509Error::Structure("a private component of an RSA key is empty"));
+            }
         }
+        // `otherPrimeInfos` is omitted when the version is 0 (two-prime), and holds at least one
+        // `OtherPrimeInfo` when it is 1 (multi-prime).
         if version == Some(1) {
-            // A multi-prime key carries the other primes after the nine fields.
-            fields.read_optional(Tag::SEQUENCE)?;
+            let others = fields.expect(Tag::SEQUENCE)?;
+            if others.contents.is_empty() {
+                return Err(X509Error::Structure("a multi-prime RSA private key has no other primes"));
+            }
         }
         fields.finish()?;
         Ok(PrivateKey::RSA { modulus, exponent })
@@ -215,19 +259,4 @@ impl PrivateKey {
             PrivateKey::RSA { .. } => "rsa",
         }
     }
-}
-
-/// The magnitude of an INTEGER of an RSA key, which RFC 8017 A.1.1 and A.1.2 require to be
-/// positive: a DER INTEGER can be negative, and `[0xff]` is the minimal encoding of -1, which
-/// the magnitude alone would carry into the key; zero is a valid modulus or exponent for no key.
-fn positive_magnitude(field: &Element) -> Result<Vec<u8>, X509Error> {
-    let integer = field.integer()?;
-    if integer.is_negative() {
-        return Err(X509Error::Structure("an RSA key holds a negative integer"));
-    }
-    let magnitude = integer.magnitude();
-    if magnitude.iter().all(|byte| *byte == 0) {
-        return Err(X509Error::Structure("an RSA key holds a zero integer"));
-    }
-    Ok(magnitude.to_vec())
 }

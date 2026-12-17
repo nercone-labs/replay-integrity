@@ -27,6 +27,7 @@
 
 mod components;
 mod config;
+mod data_input;
 mod engine;
 mod error;
 mod files;
@@ -46,7 +47,8 @@ mod watcher;
 
 pub use components::{Component, ComponentState, Conflicts, Flavor};
 pub use config::{KeyRemoval, KeyRemovalSettings, KeystoreConfig, Settings, TargetScope};
-pub use engine::{ApplyMode, ApplyReport, BootReport, Declined, Engine, InstallReport, KeyboxPolicy, REFRESH_PROCESSES, StatusReport};
+pub use data_input::DataInput;
+pub use engine::{ApplyMode, ApplyReport, BootReport, Declined, Engine, InstallReport, KeyboxPolicy, StatusReport};
 pub use error::ReplayError;
 pub use files::Files;
 pub use fingerprint::{Fingerprint, FingerprintProblem, FingerprintReport, SpoofFlag, SpoofFlags};
@@ -58,7 +60,7 @@ pub use module::Module;
 pub use patch_date::PatchDate;
 pub use persistent_keys::{KeyCategory, OutdatedKey, OutdatedReason, PersistedKey};
 pub use root_manager::{RootManager, Zygisk};
-pub use store::{InstalledFile, State, Store};
+pub use store::{ApplyLock, InstalledFile, State, Store};
 pub use targets::{Target, TargetList, TargetMode};
-pub use verify::{KeyProblem, KeyVerdict, KeyboxVerdict, Verifier};
+pub use verify::{Clock, KeyProblem, KeyVerdict, KeyboxVerdict, Verifier};
 pub use watcher::{PackageWatcher, WatchReport};

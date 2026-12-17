@@ -163,11 +163,13 @@ impl BootHook {
         Ok(BootHook::current(layout))
     }
 
-    /// Removes every script of this engine, ends the package watcher, and removes the copy of
-    /// the engine the scripts run.
+    /// Removes every script of this engine, with the temporary copies that interrupted installs
+    /// left beside them, ends the package watcher, and removes the copy of the engine the
+    /// scripts run.
     pub fn remove(layout: &Layout) -> Result<BootHook, ReplayError> {
         for path in BootHook::candidates(layout) {
             Files::remove(&path)?;
+            Files::remove_orphans(&path);
         }
         PackageWatcher::new(layout).stop()?;
         let store = Store::new(layout);

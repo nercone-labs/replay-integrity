@@ -6,6 +6,7 @@ import androidx.core.content.edit
 import dev.nercone.replayintegrity.engine.EngineSettings
 import dev.nercone.replayintegrity.engine.KeyRemovalSettings
 import dev.nercone.replayintegrity.engine.KeyboxPolicy
+import dev.nercone.replayintegrity.engine.SpoofFlag
 import dev.nercone.replayintegrity.engine.TargetMode
 import dev.nercone.replayintegrity.engine.TargetScope
 import dev.nercone.replayintegrity.net.Downloader
@@ -87,18 +88,29 @@ class Settings(context: Context) {
          * soon as an application is installed or removed, instead of at the next refresh.
          */
         val watchPackages: Boolean = true,
+        /**
+         * Whether a boot hook that this application installed was left installed by the last
+         * change of it. A hook can be installed before the device is set up (from its page of the
+         * settings); it must still be installed again after an update, so that it never runs the
+         * engine of an earlier version.
+         */
+        val hookInstalled: Boolean = false,
         /** Whether the application repairs after every boot, once the system has started. */
         val repairAfterBoot: Boolean = true,
         /** Whether a failure of a scheduled or boot run is notified. */
         val notifyFailures: Boolean = true,
         /** Whether the notification permission was asked for on its own, which happens once. */
         val notificationsAsked: Boolean = false,
-        /** Whether the configuration has been applied at least once. */
+        /**
+         * Whether the user set the device up: a refresh (Set up) applied the configuration at
+         * least once. Until then nothing runs without the user (no scheduled refresh, no repair
+         * after boot, no hook after an update), and the home screen says the device is not set up.
+         */
         val applied: Boolean = false,
         /**
          * Whether an operation that may install a file started and has not applied since: the
          * file may be in place while the keystore daemon still runs with the previous one, so the
-         * next apply restarts even when its own inputs did not change.
+         * next apply that may restart does so even when its own inputs did not change.
          */
         val restartPending: Boolean = false,
         /** Packages added to the attestation targets. */
@@ -129,17 +141,50 @@ class Settings(context: Context) {
             KeyboxReplacement.NO_DOWNGRADE -> KeyboxPolicy.NoDowngrade
         }
 
-        /** The part of the settings that the engine reads. */
+        /**
+         * The part of the settings that the engine reads. A package that is not a package name
+         * and an override of a flag this version does not know are left out: the engine refuses
+         * settings that hold either, so one such entry would fail every apply and every boot hook
+         * until the user found and removed it. Such an entry comes only from a document of another
+         * version (a newer version's flag after a downgrade), and the screens cannot remove an
+         * override of a flag they do not show.
+         */
         fun engine(): EngineSettings = EngineSettings(
-            extraPackages = extraPackages,
-            excludedPackages = excludedPackages,
+            extraPackages = extraPackages.filter { EngineSettings.isPackageName(it) },
+            excludedPackages = excludedPackages.filter { EngineSettings.isPackageName(it) },
             targetScope = targetScope,
             targetMode = targetMode,
             playTargetMode = playTargetMode,
-            spoofOverrides = spoofOverrides.map { (key, value) -> EngineSettings.override(key, value) },
+            spoofOverrides = spoofOverrides.filterKeys(SpoofFlag::isKnown).map { (key, value) -> EngineSettings.override(key, value) },
             keyRemoval = keyRemoval,
             endBackgroundApplications = endBackgroundApplications,
         )
+
+        /**
+         * Whether the boot hook is installed again after an update of the application: once the
+         * device is set up, as the settings say, or when this application installed a hook before
+         * (`hookInstalled`). A device never set up whose hook was never installed is left alone.
+         */
+        val reinstallsHook: Boolean get() = applied || hookInstalled
+
+        /**
+         * Whether an apply that follows the installation of a file restarts the keystore daemon
+         * and the Play processes: only when the user allows restarts, and then when the file
+         * `changed`, when an earlier operation installed a file and stopped before its apply
+         * (`restartPending`), or when the configuration was never applied (Set up). A scheduled
+         * run on an unchanged device then re-applies quietly.
+         */
+        fun restartsAfterInstall(changed: Boolean): Boolean = restartOnChange && (changed || restartPending || !applied)
+
+        /**
+         * Whether a restart is still pending after an apply that succeeded, which restarted when
+         * `restarted`, for the values read before the operation started (before it marked its
+         * own install as pending): a restart pending from an earlier operation that this apply
+         * did not do stays pending, unless the user does not allow restarts, when no apply would
+         * ever do it. The files this operation installed were restarted for by the apply itself
+         * (`restartsAfterInstall`).
+         */
+        fun pendsRestartAfterApply(restarted: Boolean): Boolean = restartPending && restartOnChange && !restarted
     }
 
     /** When a downloaded keybox replaces the installed one. */

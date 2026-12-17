@@ -43,6 +43,10 @@ impl Name {
         while !sequence.is_empty() {
             let set = sequence.expect(Tag::SET)?;
             let mut set = set.reader()?;
+            // A RelativeDistinguishedName holds one attribute or more.
+            if set.is_empty() {
+                return Err(X509Error::Structure("a name has an empty relative distinguished name"));
+            }
             while !set.is_empty() {
                 let pair = set.expect(Tag::SEQUENCE)?;
                 let mut pair = pair.reader()?;

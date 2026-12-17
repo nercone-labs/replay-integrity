@@ -78,6 +78,11 @@ impl<'a> Reader<'a> {
         };
         let constructed = first & 0x20 != 0;
         if first & 0x1f != 0x1f {
+            // The universal tag 0 is reserved for the end-of-contents marker of the indefinite
+            // form (8.1.5), which DER does not use (10.1).
+            if class == TagClass::Universal && first & 0x1f == 0 {
+                return Err(DERError::InvalidTag);
+            }
             return Ok((Tag { class, constructed, number: u32::from(first & 0x1f) }, 1));
         }
         let mut number: u32 = 0;

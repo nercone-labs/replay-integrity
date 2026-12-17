@@ -6,11 +6,11 @@ import dev.nercone.replayintegrity.config.Settings
 import dev.nercone.replayintegrity.engine.ApplyReport
 import dev.nercone.replayintegrity.engine.BootHook
 import dev.nercone.replayintegrity.engine.Component
+import dev.nercone.replayintegrity.engine.Declined
 import dev.nercone.replayintegrity.engine.Engine
 import dev.nercone.replayintegrity.engine.EngineException
 import dev.nercone.replayintegrity.engine.EngineResult
 import dev.nercone.replayintegrity.engine.FingerprintReport
-import dev.nercone.replayintegrity.engine.Declined
 import dev.nercone.replayintegrity.engine.InstallReport
 import dev.nercone.replayintegrity.engine.KeyRemovalReport
 import dev.nercone.replayintegrity.engine.KeyboxPolicy
@@ -21,6 +21,7 @@ import dev.nercone.replayintegrity.engine.OutdatedKey
 import dev.nercone.replayintegrity.engine.StatusReport
 import dev.nercone.replayintegrity.net.Downloader
 import dev.nercone.replayintegrity.net.KeyboxSource
+import dev.nercone.replayintegrity.net.StatusListCache
 import dev.nercone.replayintegrity.privilege.Privilege
 import dev.nercone.replayintegrity.privilege.PrivilegeChoice
 import dev.nercone.replayintegrity.privilege.PrivilegeException
@@ -30,19 +31,36 @@ import dev.nercone.replayintegrity.privilege.RootPrivilege
 import dev.nercone.replayintegrity.privilege.ShizukuPrivilege
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerializationException
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 
 /**
  * The application: the engine, the settings, the privileges and the downloader, with the
  * operations the user interface and the workers share. Operations that change the system are
- * serialized, so that a manual refresh and a scheduled one never run the engine at once.
+ * serialized (`operations`), so that a manual refresh and a scheduled one never run the engine at
+ * once, and so that no operation's files are discarded while it runs.
+ *
+ * What the operations record in the settings:
+ * - `applied` is set by a refresh only (Set up): repairing or installing a file before the user
+ *   set the device up applies the configuration, but does not start the work that runs without
+ *   the user.
+ * - `restartPending` is set before a file is installed, and cleared by every restart, by an
+ *   apply that succeeded with a restart, and by any apply that succeeded while restarts are not
+ *   allowed (`Settings.Values.pendsRestartAfterApply`, decided by the settings read before the
+ *   operation marked its own install): an apply without a restart leaves the keystore daemon on
+ *   the files it read before.
+ * - Once an operation has started the engine to change the system, it runs to its end
+ *   (`NonCancellable`): the engine cannot be stopped, and a caller that left (a screen closed, a
+ *   worker stopped) must not leave what the engine did unrecorded. The caller still sees its
+ *   cancellation when the operation returns.
  */
 class Replay(val context: Context) {
     val engine = Engine(context)
@@ -50,8 +68,15 @@ class Replay(val context: Context) {
     val shizuku = ShizukuPrivilege(context)
     val selector = PrivilegeSelector(shizuku, RootPrivilege())
     val downloader = Downloader()
+    val statusLists = StatusListCache(
+        file = { engine.directory.file(STATUS_LIST) },
+        download = { downloader.statusList().bytes },
+        write = { engine.directory.write(STATUS_LIST, it) },
+    )
     val operations = Mutex()
-    val statusListLock = Mutex()
+
+    /** Work of the process that no screen may cancel by closing: discarding files that hold private keys. */
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** What a refresh did: each part, or why it failed, and the engine log of all of it. */
     data class Refreshed(
@@ -63,8 +88,14 @@ class Replay(val context: Context) {
         val log: List<LogLine>,
     )
 
-    /** What a repair did. */
+    /** What a repair, or the installation of a file the user chose, did. */
     data class Repaired(val apply: ApplyReport, val restarted: Boolean, val log: List<LogLine>)
+
+    /**
+     * What offering the keybox of each source did (`offerKeyboxes`): the report of the source
+     * that was installed or kept, or of the last one declined, and the problems to report.
+     */
+    data class KeyboxOffers(val report: InstallReport?, val problems: List<String>)
 
     /** A file the user chose, checked by the engine before it is installed. */
     sealed interface Candidate {
@@ -91,144 +122,110 @@ class Replay(val context: Context) {
     /** Whether the privilege choice may use Shizuku, and a Shizuku binder may arrive. */
     fun awaitsShizuku(): Boolean = settings.values.value.privilege != PrivilegeChoice.ROOT && shizuku.mayStart()
 
+    /**
+     * Waits up to `timeoutMillis` for the Shizuku binder when the privilege choice may use it and
+     * no privilege is available now: work started in the background (after a boot, an update or
+     * on a schedule) may start before Shizuku has started, or before it sent its binder. A
+     * privilege that is ready at once (`su`) is used at once.
+     */
+    suspend fun awaitPrivilege(timeoutMillis: Long = BINDER_TIMEOUT_MILLIS) {
+        if (awaitsShizuku() && selectPrivilege().privilege == null) shizuku.awaitBinder(timeoutMillis)
+    }
+
     suspend fun privilege(): Privilege = selectPrivilege().privilege ?: throw PrivilegeException("no privilege can run the engine as root")
 
-    /**
-     * The certificate status list, downloaded at most every `STATUS_LIST_MAX_AGE_MILLIS`. When
-     * it cannot be downloaded, a copy up to `STATUS_LIST_STALE_MILLIS` old is used; without
-     * one, `null`, and the engine reports that revocation was not checked.
-     */
-    suspend fun statusList(): File? = statusListLock.withLock {
-        val file = withContext(Dispatchers.IO) { File(engine.directory(), STATUS_LIST) }
-        // A copy whose mtime lies in the future — the clock stepped back after the download — is
-        // fresh, not absent: a negative age would make a minutes-old copy count as none.
-        val age = withContext(Dispatchers.IO) { if (file.isFile) (System.currentTimeMillis() - file.lastModified()).coerceAtLeast(0) else Long.MAX_VALUE }
-        if (age in 0 until STATUS_LIST_MAX_AGE_MILLIS) return@withLock file
-        try {
-            // A response that is not a status list (an error page served with success) must not
-            // replace a good copy, which is used for an hour.
-            val bytes = downloader.statusList().bytes
-            if (!isStatusList(bytes)) throw IOException("the downloaded certificate status list is not one")
-            engine.write(STATUS_LIST, bytes)
-        } catch (_: IOException) {
-            file.takeIf { age in 0 until STATUS_LIST_STALE_MILLIS }
-        }
-    }
-
-    /**
-     * The copy of the certificate status list that `statusList` downloaded, without downloading:
-     * for the operations documented to download nothing (a repair, removing a key). `null` when
-     * there is none up to `STATUS_LIST_STALE_MILLIS` old; the engine then uses the copy it kept.
-     */
-    suspend fun cachedStatusList(): File? = statusListLock.withLock {
-        withContext(Dispatchers.IO) {
-            val file = File(engine.directory(), STATUS_LIST)
-            // As in `statusList`: a copy whose mtime lies in the future is fresh, not absent.
-            val age = if (file.isFile) (System.currentTimeMillis() - file.lastModified()).coerceAtLeast(0) else Long.MAX_VALUE
-            file.takeIf { age in 0 until STATUS_LIST_STALE_MILLIS }
-        }
-    }
-
-    suspend fun status(): EngineResult<StatusReport> = status(privilege())
-
     /** The state of the device, read with `privilege` that the caller already selected. */
-    suspend fun status(privilege: Privilege): EngineResult<StatusReport> = engine.status(privilege, statusList())
+    suspend fun status(privilege: Privilege): EngineResult<StatusReport> = engine.status(privilege, statusLists.current())
 
     /**
      * Downloads the keybox and the fingerprint (each unless the user keeps their own), installs
      * what was fetched, then applies the configuration and installs or removes the boot hook. A
      * download or installation failure is a problem, not an error: the installed files stay
      * and the apply still runs, so a bad network or a bad mirror never leaves the device worse
-     * off. The keybox is installed as `keyboxReplacement` says (`refreshKeybox`).
+     * off. The keybox is installed as `keyboxReplacement` says (`offerKeyboxes`).
      */
     suspend fun refresh(): Refreshed = operations.withLock {
         val privilege = privilege()
         val values = settings.values.value
         val problems = mutableListOf<String>()
         val log = mutableListOf<LogLine>()
-        val status = statusList()
+        val status = statusLists.current()
         // Recorded before anything is installed: a refresh stopped after an install, or an apply
         // that fails after it, leaves the restart to the next run, which is offered the same
         // files and would otherwise see no change.
         if (values.autoKeybox || values.autoFingerprint) settings.update { it.copy(restartPending = true) }
-        val keybox = if (values.autoKeybox) refreshKeybox(privilege, values.orderedKeyboxSources(), values.keyboxPolicy(), status, problems, log) else null
-        val fingerprint = if (values.autoFingerprint) {
-            attempt("fingerprint", problems) {
-                val fetched = downloader.fingerprint(values.fingerprintUrl)
-                engine.installFingerprint(privilege, engine.write(FINGERPRINT, fetched.bytes), fetched.source, values.engine()).also { log += it.log }.value
-            }
+        val keybox = if (values.autoKeybox) {
+            val offers = offerKeyboxes(values.orderedKeyboxSources()) { source -> installDownloadedKeybox(privilege, source, values.keyboxPolicy(), status, log) }
+            problems += offers.problems
+            offers.report
         } else {
             null
         }
-        // Restarting the keystore ends the Play services and Play Store processes, which is
-        // disruptive, so it is done only when there is a reason: an input changed, or this is
-        // the first apply. A scheduled run on an unchanged device then re-applies quietly.
+        val fingerprint = if (values.autoFingerprint) attempt("fingerprint", problems) { installDownloadedFingerprint(privilege, values, log) } else null
         val changed = keybox?.changed == true || fingerprint?.changed == true
-        val restart = values.restartOnChange && (changed || values.restartPending || !values.applied)
-        val apply = try {
-            engine.apply(privilege, values.engine(), restart, status).also { log += it.log }.value
-        } catch (error: Exception) {
-            // The refresh failed as a whole; it is recorded as such, so that the home screen
-            // does not show the previous successful refresh as the last one.
-            if (error !is kotlinx.coroutines.CancellationException) {
+        // From the apply on, the refresh runs to its end: the engine cannot be stopped, and what
+        // it did must be recorded (`applied`, the restart, the hook) even when the caller left.
+        withContext(NonCancellable) {
+            val apply = try {
+                apply(privilege, values, values.restartsAfterInstall(changed), status, log)
+            } catch (error: Exception) {
+                // The refresh failed as a whole; it is recorded as such, so that the home screen
+                // does not show the previous successful refresh as the last one.
                 settings.update { it.copy(lastRefreshAt = System.currentTimeMillis(), lastRefreshProblems = problems + "apply: ${error.message ?: error}") }
+                throw error
             }
-            throw error
+            settings.update { it.copy(applied = true) }
+            val hook = attempt("boot hook", problems) { synchronizeHook(privilege).also { log += it.log }.value }
+            settings.update { it.copy(lastRefreshAt = System.currentTimeMillis(), lastRefreshProblems = problems) }
+            Refreshed(keybox, fingerprint, apply, hook, problems, log)
         }
-        settings.update { it.copy(applied = true, restartPending = false) }
-        val hook = attempt("boot hook", problems) { synchronizeHook(privilege).also { log += it.log }.value }
-        settings.update { it.copy(lastRefreshAt = System.currentTimeMillis(), lastRefreshProblems = problems) }
-        Refreshed(keybox, fingerprint, apply, hook, problems, log)
     }
 
     /**
-     * Offers the keybox of each source, in order, with `policy`, until the engine installs one,
-     * finds it is the installed one, or keeps the installed one because it is not to be replaced
-     * yet (`Declined.NOT_NEEDED`: no other source needs to be asked). The engine declines a
-     * keybox that ranks below the installed one, so a mirror that serves a revoked or broken
-     * keybox never replaces a working one, and the next source is tried. A declined keybox is
-     * not a problem: the installed one is better, which is the device as it should be (the
-     * checklist shows the installed keybox either way). A source that cannot be downloaded or
-     * checked is a problem only when no source was installed or declined, because then nothing
-     * was learned at all. Returns the report of the source that was installed, or of the last
-     * one declined.
+     * Downloads the keybox of `source` and offers it to the engine with `policy`. The download
+     * holds private keys, so it is deleted as soon as the engine has read it.
      */
-    suspend fun refreshKeybox(
-        privilege: Privilege,
-        sources: List<KeyboxSource>,
-        policy: KeyboxPolicy,
-        status: File?,
-        problems: MutableList<String>,
-        log: MutableList<LogLine>,
-    ): InstallReport? {
-        // Without a source nothing is learned at all, which is a problem, not a clean refresh.
-        if (sources.isEmpty()) {
-            problems += "keybox: no keybox source is set"
-            return null
+    suspend fun installDownloadedKeybox(privilege: Privilege, source: KeyboxSource, policy: KeyboxPolicy, status: File?, log: MutableList<LogLine>): InstallReport {
+        val fetched = downloader.keybox(source)
+        val file = engine.directory.write(KEYBOX, fetched.bytes)
+        try {
+            return logged(log) { engine.installKeybox(privilege, file, fetched.source, status, policy, source.lenient) }
+        } finally {
+            engine.directory.discard(file)
         }
-        val failures = mutableListOf<String>()
-        var declined: InstallReport? = null
-        for (source in sources) {
-            val report = attempt(source.url, failures) {
-                val fetched = downloader.keybox(source.url, source.format)
-                val file = engine.write(KEYBOX, fetched.bytes)
-                val result = try {
-                    engine.installKeybox(privilege, file, fetched.source, status, policy, source.lenient)
-                } catch (error: EngineException) {
-                    log += error.log
-                    throw error
-                } finally {
-                    // It holds private keys, which are kept only where the keystore reads them.
-                    discard(file)
-                }
-                log += result.log
-                result.value
-            } ?: continue
-            if (report.declined == null || report.declined == Declined.NOT_NEEDED) return report
-            declined = report
+    }
+
+    /** Downloads the fingerprint of the settings and installs it; the download is deleted once the engine has read it. */
+    suspend fun installDownloadedFingerprint(privilege: Privilege, values: Settings.Values, log: MutableList<LogLine>): InstallReport {
+        val fetched = downloader.fingerprint(values.fingerprintUrl)
+        val file = engine.directory.write(FINGERPRINT, fetched.bytes)
+        try {
+            return logged(log) { engine.installFingerprint(privilege, file, fetched.source, values.engine()) }
+        } finally {
+            engine.directory.discard(file)
         }
-        if (declined == null) problems += failures.map { "keybox: $it" }
-        return declined
+    }
+
+    /**
+     * Applies the configuration of `values`, restarting the keystore daemon and the Play
+     * processes when `restart`. A restart that was pending (a file installed by a run whose apply
+     * failed) is no longer pending once this one restarted, or when the settings allow no
+     * restart at all; an apply without a restart leaves it to the next run that may restart.
+     */
+    suspend fun apply(privilege: Privilege, values: Settings.Values, restart: Boolean, status: File?, log: MutableList<LogLine>): ApplyReport = withContext(NonCancellable) {
+        val report = logged(log) { engine.apply(privilege, values.engine(), restart, status) }
+        // Decided by `values`, read before the operation marked its own install as pending: that
+        // mark covers only a run that stops before this point, and this apply has restarted for
+        // the files it installed when restarts are allowed.
+        settings.update { it.copy(restartPending = values.pendsRestartAfterApply(restart)) }
+        report
+    }
+
+    /** Restarts the keystore daemon and the Play processes; afterwards no restart is pending. Returns whether the daemon ran and was restarted. */
+    suspend fun restartDaemon(privilege: Privilege, values: Settings.Values, log: MutableList<LogLine>): Boolean = withContext(NonCancellable) {
+        val restarted = logged(log) { engine.restart(privilege, values.engine()) }.restarted
+        settings.update { it.copy(restartPending = false) }
+        restarted
     }
 
     /**
@@ -242,16 +239,22 @@ class Replay(val context: Context) {
     suspend fun repair(restart: Boolean): Repaired = operations.withLock {
         val privilege = privilege()
         val values = settings.values.value
-        val applied = engine.apply(privilege, values.engine(), restart, cachedStatusList())
-        settings.update { it.copy(applied = true) }
-        val late = !restart && values.restartOnChange && applied.value.staleKeysRemoved > 0
-        val restarted = if (late) engine.restart(privilege, values.engine()) else null
-        Repaired(applied.value, applied.value.daemonRestarted || restarted?.value?.restarted == true, applied.log + restarted?.log.orEmpty())
+        val log = mutableListOf<LogLine>()
+        val status = statusLists.cached()
+        // A key removed by the apply is restarted for even when the caller left meanwhile.
+        withContext(NonCancellable) {
+            val applied = apply(privilege, values, restart, status, log)
+            val late = !restart && values.restartOnChange && applied.staleKeysRemoved > 0
+            val restarted = late && restartDaemon(privilege, values, log)
+            Repaired(applied, applied.daemonRestarted || restarted, log)
+        }
     }
 
+    /** Restarts the keystore daemon and the Play processes because the user asked to. */
     suspend fun restart(): EngineResult<Boolean> = operations.withLock {
-        val result = engine.restart(privilege(), settings.values.value.engine())
-        EngineResult(result.value.restarted, result.log)
+        val log = mutableListOf<LogLine>()
+        val restarted = restartDaemon(privilege(), settings.values.value, log)
+        EngineResult(restarted, log)
     }
 
     /**
@@ -262,15 +265,24 @@ class Replay(val context: Context) {
     suspend fun removeKey(key: OutdatedKey): EngineResult<KeyRemovalReport> = operations.withLock {
         val privilege = privilege()
         val values = settings.values.value
-        val removed = engine.removeKey(privilege, key.uid, key.alias, cachedStatusList())
-        val restarted = if (values.restartOnChange && removed.value.removed > 0) engine.restart(privilege, values.engine()) else null
-        EngineResult(removed.value, removed.log + restarted?.log.orEmpty())
+        val log = mutableListOf<LogLine>()
+        val status = statusLists.cached()
+        withContext(NonCancellable) {
+            val removed = logged(log) { engine.removeKey(privilege, key.uid, key.alias, status) }
+            if (values.restartOnChange && removed.removed > 0) restartDaemon(privilege, values, log)
+            EngineResult(removed, log)
+        }
     }
 
-    /** Installs or removes the boot hook, with or without the package watcher, as the settings say. */
-    suspend fun synchronizeHook(privilege: Privilege): EngineResult<BootHook> {
+    /**
+     * Installs or removes the boot hook, with or without the package watcher, as the settings
+     * say, and records whether it is left installed (`Settings.Values.hookInstalled`).
+     */
+    suspend fun synchronizeHook(privilege: Privilege): EngineResult<BootHook> = withContext(NonCancellable) {
         val values = settings.values.value
-        return if (values.bootHook) engine.installHook(privilege, values.watchPackages) else engine.removeHook(privilege)
+        val result = if (values.bootHook) engine.installHook(privilege, values.watchPackages) else engine.removeHook(privilege)
+        settings.update { it.copy(hookInstalled = result.value.installed) }
+        result
     }
 
     /** Installs or removes the boot hook as the settings say, alone (after an update of the application). */
@@ -290,21 +302,25 @@ class Replay(val context: Context) {
     suspend fun disableConflicts(): EngineResult<List<Module>> = operations.withLock { engine.disableConflicts(privilege()) }
 
     /**
-     * Copies a file the user chose into the engine directory, refusing files larger than `limit`.
-     * It is streamed to the file, so that a large module zip is never held in memory.
+     * Copies a file the user chose into the engine directory as `name`, refusing files larger
+     * than `limit`. It is streamed to the file, so that a large module zip is never held in memory.
+     * The file is discarded when the copy fails or is cancelled, also after it was written, when
+     * the caller would never receive it.
      */
-    suspend fun copy(uri: Uri, name: String, limit: Int): File = withContext(Dispatchers.IO) {
-        val input = context.contentResolver.openInputStream(uri) ?: throw IOException("the file cannot be opened")
-        input.use {
-            engine.write(name) { output ->
-                val chunk = ByteArray(64 * 1024)
-                var total = 0L
-                while (true) {
-                    val read = input.read(chunk)
-                    if (read < 0) break
-                    total += read
-                    if (total > limit) throw IOException("the file is larger than ${limit / 1024 / 1024} MiB")
-                    output.write(chunk, 0, read)
+    suspend fun copy(uri: Uri, name: String, limit: Int): File = discardingOnFailure(engine.directory.file(name)) {
+        withContext(Dispatchers.IO) {
+            val input = context.contentResolver.openInputStream(uri) ?: throw IOException("the file cannot be opened")
+            input.use {
+                engine.directory.write(name) { output ->
+                    val chunk = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(chunk)
+                        if (read < 0) break
+                        total += read
+                        if (total > limit) throw IOException("the file is larger than ${limit / 1024 / 1024} MiB")
+                        output.write(chunk, 0, read)
+                    }
                 }
             }
         }
@@ -313,96 +329,61 @@ class Replay(val context: Context) {
     /** Checks a keybox the user chose, without installing it. */
     suspend fun inspectKeybox(uri: Uri, name: String): Candidate.Keybox {
         // A name of its own, so that discarding a dismissed candidate never deletes the next one.
-        val file = copy(uri, "${System.nanoTime()}-$IMPORTED_KEYBOX", MAX_IMPORT_BYTES)
-        return discardingOnFailure(file) { Candidate.Keybox(file, name, engine.inspectKeybox(file, statusList(), lenient = false).value) }
+        val file = copy(uri, engine.directory.importName(IMPORTED_KEYBOX), Downloader.MAX_FILE_BYTES)
+        return discardingOnFailure(file) { Candidate.Keybox(file, name, engine.inspectKeybox(file, statusLists.current(), lenient = false).value) }
     }
 
     /** Checks a fingerprint the user chose, without installing it. */
     suspend fun inspectFingerprint(uri: Uri, name: String): Candidate.Fingerprint {
-        val file = copy(uri, "${System.nanoTime()}-$IMPORTED_FINGERPRINT", MAX_IMPORT_BYTES)
+        val file = copy(uri, engine.directory.importName(IMPORTED_FINGERPRINT), Downloader.MAX_FILE_BYTES)
         return discardingOnFailure(file) { Candidate.Fingerprint(file, name, engine.inspectFingerprint(file).value) }
     }
 
-    /**
-     * Installs a checked file and applies the configuration. A file the user chose would be
-     * replaced by the next refresh, so its automatic refresh is turned off.
-     */
-    suspend fun install(candidate: Candidate): Repaired = operations.withLock {
-        try {
-            installChecked(candidate)
-        } finally {
-            discard(candidate.file)
-        }
-    }
-
-    /**
-     * Deletes a file handed to the engine once it is no longer needed: a keybox holds private
-     * keys, which are kept only where the keystore reads them (and in the store, as the previous
-     * keybox).
-     */
-    suspend fun discard(file: File) {
-        withContext(NonCancellable + Dispatchers.IO) { file.delete() }
-    }
-
     /** Runs `block`, and discards `file` when it fails: no candidate then holds it. */
-    private suspend fun <T> discardingOnFailure(file: File, block: suspend () -> T): T = try {
+    suspend fun <T> discardingOnFailure(file: File, block: suspend () -> T): T = try {
         block()
     } catch (error: Throwable) {
-        discard(file)
+        engine.directory.discard(file)
         throw error
     }
 
     /**
-     * Discards the files the user chose that a candidate held when the process ended: no
-     * candidate outlives the process, so none of them is needed. Called once, before any file is
-     * chosen.
+     * Installs a checked file and applies the configuration; the file is discarded either way.
+     * A file the user chose would be replaced by the next refresh, so its automatic refresh is
+     * turned off.
      */
-    suspend fun discardImports() = withContext(Dispatchers.IO) {
-        engine.directory().listFiles { file -> file.name.endsWith("-$IMPORTED_KEYBOX") || file.name.endsWith("-$IMPORTED_FINGERPRINT") }?.forEach { it.delete() }
-        Unit
-    }
-
-    /**
-     * Discards the downloaded keybox and the module zip that an operation left when the process
-     * ended in its middle: a keybox holds private keys, which are kept only where the keystore
-     * reads them. Under the lock of the operations, so that a running refresh keeps its files.
-     */
-    suspend fun discardLeftovers() = operations.withLock {
-        withContext(NonCancellable + Dispatchers.IO) {
-            for (name in listOf(KEYBOX, MODULE)) {
-                File(engine.directory(), name).delete()
-                File(engine.directory(), "$name.tmp").delete()
+    suspend fun install(candidate: Candidate): Repaired = operations.withLock {
+        try {
+            val privilege = privilege()
+            val values = settings.values.value
+            val log = mutableListOf<LogLine>()
+            val status = statusLists.current()
+            val source = "file:${candidate.name}"
+            // From the install on, the operation runs to its end, so that a caller that left never
+            // leaves the file installed with its automatic refresh still on.
+            withContext(NonCancellable) {
+                // As in a refresh: a failed apply leaves the restart that activates the file to the next one.
+                settings.update { it.copy(restartPending = true) }
+                val installed = logged(log) {
+                    when (candidate) {
+                        is Candidate.Keybox -> engine.installKeybox(privilege, candidate.file, source, status, KeyboxPolicy.Replace, lenient = false)
+                        is Candidate.Fingerprint -> engine.installFingerprint(privilege, candidate.file, source, values.engine())
+                    }
+                }
+                // The file is installed, so the next refresh must not replace it with a downloaded
+                // one, even if the apply below fails.
+                settings.update {
+                    when (candidate) {
+                        is Candidate.Keybox -> it.copy(autoKeybox = false)
+                        is Candidate.Fingerprint -> it.copy(autoFingerprint = false)
+                    }
+                }
+                val applied = apply(privilege, values, values.restartsAfterInstall(installed.changed), status, log)
+                Repaired(applied, applied.daemonRestarted, log)
             }
+        } finally {
+            engine.directory.discard(candidate.file)
         }
-    }
-
-    private suspend fun installChecked(candidate: Candidate): Repaired {
-        val privilege = privilege()
-        val source = "file:${candidate.name}"
-        val values = settings.values.value
-        val status = statusList()
-        // As in a refresh: a failed apply leaves the restart that activates the file to the next one.
-        settings.update { it.copy(restartPending = true) }
-        val installed = when (candidate) {
-            is Candidate.Keybox -> engine.installKeybox(privilege, candidate.file, source, status, KeyboxPolicy.Replace, lenient = false)
-            is Candidate.Fingerprint -> engine.installFingerprint(privilege, candidate.file, source, values.engine())
-        }
-        // The file is installed, so the next refresh must not replace it with a downloaded one,
-        // even if the apply below fails. `applied` says the configuration has been applied, so it
-        // is set only after the apply, as a refresh and a repair do: a failed apply must not turn
-        // off the restart that activates the file.
-        settings.update {
-            when (candidate) {
-                is Candidate.Keybox -> it.copy(autoKeybox = false)
-                is Candidate.Fingerprint -> it.copy(autoFingerprint = false)
-            }
-        }
-        // As in a refresh: the first apply restarts even when nothing changed, so that the file
-        // takes effect at once.
-        val restart = values.restartOnChange && (installed.value.changed || values.restartPending || !values.applied)
-        val applied = engine.apply(privilege, values.engine(), restart, status)
-        settings.update { it.copy(applied = true, restartPending = false) }
-        return Repaired(applied.value, applied.value.daemonRestarted, installed.log + applied.log)
     }
 
     /** Installs a module zip with the root manager; it takes effect at the next boot. */
@@ -412,36 +393,81 @@ class Replay(val context: Context) {
             val result = engine.installModule(privilege(), component, zip)
             EngineResult(result.value.output, result.log)
         } finally {
-            discard(zip)
+            engine.directory.discard(zip)
         }
     }
 
-    /** Runs `block`, turning a failure into a problem named `what`. */
-    suspend fun <T> attempt(what: String, problems: MutableList<String>, block: suspend () -> T): T? = try {
-        block()
-    } catch (error: Exception) {
-        if (error is kotlinx.coroutines.CancellationException) throw error
-        problems += "$what: ${error.message ?: error.toString()}"
-        null
-    }
+    /**
+     * Discards the files that operations, and the files the user chose, left when an earlier
+     * process ended in their middle: a keybox holds private keys, which are kept only where the
+     * keystore reads them. The cached status list is kept. Under the lock of the operations, so
+     * that a running refresh keeps its files; the files this process chose are kept, because a
+     * screen may show them.
+     */
+    suspend fun discardLeftovers() = operations.withLock { engine.directory.discardLeftovers(OPERATION_FILES, LEGACY_IMPORT_ENDINGS) }
 
     companion object {
         const val STATUS_LIST = "status.json"
         const val KEYBOX = "keybox.xml"
         const val FINGERPRINT = "fingerprint.prop"
-        const val IMPORTED_KEYBOX = "imported-keybox.xml"
-        const val IMPORTED_FINGERPRINT = "imported-fingerprint.prop"
         const val MODULE = "module.zip"
-        const val MAX_IMPORT_BYTES = 1024 * 1024
+        const val IMPORTED_KEYBOX = "keybox.xml"
+        const val IMPORTED_FINGERPRINT = "fingerprint.prop"
         const val MAX_MODULE_BYTES = 64 * 1024 * 1024
-        const val STATUS_LIST_MAX_AGE_MILLIS = 60 * 60 * 1000L
-        const val STATUS_LIST_STALE_MILLIS = 7 * 24 * 60 * 60 * 1000L
 
-        /** Whether `bytes` have the shape of the certificate status list: a JSON object with an object of `entries`. */
-        fun isStatusList(bytes: ByteArray): Boolean = try {
-            (Json.parseToJsonElement(bytes.decodeToString()) as? JsonObject)?.get("entries") is JsonObject
-        } catch (_: SerializationException) {
-            false
+        /** The files of the operations in the engine directory, which no operation outlives. */
+        val OPERATION_FILES = listOf(KEYBOX, FINGERPRINT, MODULE, Engine.SETTINGS)
+
+        /** How the files the user chose were named before they were named after their process. */
+        val LEGACY_IMPORT_ENDINGS = listOf("-imported-keybox.xml", "-imported-fingerprint.prop")
+
+        /** How long work started in the background waits for the Shizuku binder (`awaitPrivilege`). */
+        const val BINDER_TIMEOUT_MILLIS = 120_000L
+
+        /**
+         * Offers the keybox of each source, in order, with `offer`, until one is installed, is
+         * found to be the installed one, or is kept out because the installed one is not to be
+         * replaced yet (`Declined.NOT_NEEDED`: no other source needs to be asked). The engine
+         * declines a keybox that ranks below the installed one, so a mirror that serves a revoked
+         * or broken keybox never replaces a working one, and the next source is tried. A declined
+         * keybox is not a problem: the installed one is better, which is the device as it should
+         * be. A source that cannot be downloaded or checked is a problem only when no source was
+         * installed or declined, because then nothing was learned at all; so is having no source.
+         */
+        suspend fun offerKeyboxes(sources: List<KeyboxSource>, offer: suspend (KeyboxSource) -> InstallReport): KeyboxOffers {
+            if (sources.isEmpty()) return KeyboxOffers(null, listOf("keybox: no keybox source is set"))
+            val failures = mutableListOf<String>()
+            var declined: InstallReport? = null
+            for (source in sources) {
+                val report = attempt(source.url, failures) { offer(source) } ?: continue
+                if (report.declined == null || report.declined == Declined.NOT_NEEDED) return KeyboxOffers(report, emptyList())
+                declined = report
+            }
+            return KeyboxOffers(declined, if (declined == null) failures.map { "keybox: $it" } else emptyList())
+        }
+
+        /**
+         * Runs `block`, turning a failure into a problem named `what`. A cancellation is never a
+         * problem: neither a `CancellationException` nor another failure of a caller that was
+         * cancelled meanwhile (a download whose connection was closed because of it), so that the
+         * caller stops instead of going on with the next step.
+         */
+        suspend fun <T> attempt(what: String, problems: MutableList<String>, block: suspend () -> T): T? = try {
+            block()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
+            problems += "$what: ${error.message ?: error.toString()}"
+            null
+        }
+
+        /** The value of the engine command `block`, with its log added to `log`, also when it fails. */
+        suspend fun <T> logged(log: MutableList<LogLine>, block: suspend () -> EngineResult<T>): T = try {
+            block().also { log += it.log }.value
+        } catch (error: EngineException) {
+            log += error.log
+            throw error
         }
     }
 }

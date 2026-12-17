@@ -16,6 +16,8 @@ use crate::{Layout, Log, ReplayError};
 /// the daemon again when it dies, so restarting the daemon means ending it and waiting.
 pub struct KeystoreDaemon {
     pub module: PathBuf,
+    /// How long `restart` waits for the supervisor to start the daemon again.
+    pub restart_timeout: Duration,
 }
 
 /// The processes of the daemon.
@@ -36,12 +38,12 @@ impl KeystoreDaemon {
     pub const PROCESS_NAME: &'static str = "TEESimulator";
     pub const SUPERVISOR: &'static str = "supervisor";
     pub const DAEMON: &'static str = "daemon";
-    /// How long the supervisor may take to start the daemon again.
-    pub const RESTART_TIMEOUT: Duration = Duration::from_secs(15);
+    /// How long the supervisor may take to start the daemon again, by default.
+    pub const DEFAULT_RESTART_TIMEOUT: Duration = Duration::from_secs(15);
     pub const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
     pub fn new(layout: &Layout) -> KeystoreDaemon {
-        KeystoreDaemon { module: layout.modules().join(crate::Component::Keystore.module_id()) }
+        KeystoreDaemon { module: layout.modules().join(crate::Component::Keystore.module_id()), restart_timeout: KeystoreDaemon::DEFAULT_RESTART_TIMEOUT }
     }
 
     /// The processes of the daemon. A process table that cannot be listed is an error, not an
@@ -84,10 +86,10 @@ impl KeystoreDaemon {
                 log.info(format!("the TEESimulator daemon runs again as {:?}", state.daemons));
                 return Ok(state);
             }
-            if started.elapsed() > KeystoreDaemon::RESTART_TIMEOUT {
+            if started.elapsed() > self.restart_timeout {
                 return Err(ReplayError::refused(format!(
                     "the TEESimulator daemon did not start again within {} seconds; reboot the device",
-                    KeystoreDaemon::RESTART_TIMEOUT.as_secs()
+                    self.restart_timeout.as_secs()
                 )));
             }
             thread::sleep(KeystoreDaemon::POLL_INTERVAL);

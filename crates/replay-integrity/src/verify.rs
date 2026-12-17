@@ -116,7 +116,7 @@ impl KeyboxVerdict {
     /// The verdict with the validity problems of its keys set aside: `NotYetValid` and `Expired`
     /// are left out of every key, and every other problem — the key match, revocation, the root,
     /// the hardware — stays. For a check at a clock that is known to be wrong, where the validity
-    /// periods tell nothing (`Engine::warn_wrong_clock`). Only the certainty of such a clock sets
+    /// periods tell nothing (`Clock::before_epoch`). Only the certainty of such a clock sets
     /// them aside, never a problem that looks like one: a keybox whose certificates are genuinely
     /// not valid yet must not be able to claim a wrong clock and replace a working keybox.
     pub fn without_validity(&self) -> KeyboxVerdict {
@@ -137,14 +137,42 @@ impl KeyboxVerdict {
     }
 }
 
-/// Checks keyboxes against the Google trust anchors and the certificate status list.
-pub struct Verifier {
-    pub anchors: TrustAnchors,
-    pub status: Option<StatusList>,
+/// The time of the device, as certificates are judged by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clock {
+    /// The time, in seconds since the Unix epoch; zero for a clock before the epoch.
+    pub now: Time,
+    /// Whether the clock reads a time before the Unix epoch, the one reading that is certainly
+    /// wrong: no certificate can be valid at such a time, and every judgement by time (a
+    /// validity period, an expiry margin) then tells nothing. A clock that is merely behind is
+    /// not told apart from certificates that are genuinely not valid yet.
+    pub before_epoch: bool,
 }
 
-impl Verifier {
-    pub fn new(status: Option<StatusList>) -> Verifier {
+impl Clock {
+    /// The clock of the system.
+    pub fn system() -> Clock {
+        match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            Ok(elapsed) => Clock { now: Time { seconds: i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX) }, before_epoch: false },
+            Err(_) => Clock { now: Time { seconds: 0 }, before_epoch: true },
+        }
+    }
+
+    /// The clock `seconds` later.
+    pub fn after(&self, seconds: i64) -> Clock {
+        Clock { now: Time { seconds: self.now.seconds.saturating_add(seconds) }, ..*self }
+    }
+}
+
+/// Checks keyboxes against the Google trust anchors and the certificate status list.
+pub struct Verifier<'a> {
+    pub anchors: TrustAnchors,
+    /// The certificate status list; without it, revocation is not checked.
+    pub status: Option<&'a StatusList>,
+}
+
+impl<'a> Verifier<'a> {
+    pub fn new(status: Option<&'a StatusList>) -> Verifier<'a> {
         Verifier { anchors: TrustAnchors::google(), status }
     }
 
@@ -160,7 +188,7 @@ impl Verifier {
             problems.push(KeyProblem::KeyMismatch);
         }
         let chain = Chain::new(key.certificates.clone());
-        for problem in chain.problems(now, self.status.as_ref(), &self.anchors) {
+        for problem in chain.problems(now, self.status, &self.anchors) {
             problems.push(KeyProblem::Chain(problem));
         }
         match chain.key_description() {
@@ -190,5 +218,13 @@ impl Verifier {
             revocation_checked: self.status.is_some(),
             defect: keybox.defect.clone(),
         }
+    }
+
+    /// `check` at `clock`, with the validity problems set aside when the clock is before the
+    /// Unix epoch (`KeyboxVerdict::without_validity`): the key match, the revocation and the
+    /// root still count.
+    pub fn judge(&self, keybox: &KeyboxDocument, clock: Clock) -> KeyboxVerdict {
+        let verdict = self.check(keybox, clock.now);
+        if clock.before_epoch { verdict.without_validity() } else { verdict }
     }
 }

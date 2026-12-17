@@ -32,6 +32,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import dev.nercone.replayintegrity.R
 import dev.nercone.replayintegrity.config.Settings
+import dev.nercone.replayintegrity.engine.EngineSettings
 import dev.nercone.replayintegrity.engine.Target
 import dev.nercone.replayintegrity.engine.TargetMode
 import dev.nercone.replayintegrity.engine.TargetScope
@@ -41,9 +42,6 @@ import dev.nercone.replayintegrity.ui.Notices.notices
 object TargetsScreen {
     /** The Play stack, which is always a target (`TargetList::ALWAYS` of the engine). */
     val ALWAYS = setOf("com.google.android.gms", "com.google.android.gsf", "com.android.vending")
-
-    /** A package name as the package manager accepts it (`Target::is_package_name` of the engine). */
-    val PACKAGE = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
 
     @Composable
     fun Content(data: ScreenData, model: AppViewModel) {
@@ -123,7 +121,7 @@ object TargetsScreen {
                 items = settings.extraPackages,
                 label = stringResource(R.string.settings_package),
                 help = stringResource(R.string.targets_extra_help),
-                validate = { PACKAGE.matches(it) },
+                validate = { EngineSettings.isPackageName(it) },
                 onAdd = { name -> model.configure { it.copy(extraPackages = (it.extraPackages + name).distinct()) } },
                 onRemove = { name -> model.configure { it.copy(extraPackages = it.extraPackages - name) } },
                 icon = Icons.Default.AddCircleOutline,
@@ -134,7 +132,7 @@ object TargetsScreen {
                 items = settings.excludedPackages,
                 label = stringResource(R.string.settings_package),
                 help = stringResource(R.string.targets_excluded_help),
-                validate = { PACKAGE.matches(it) && it !in ALWAYS },
+                validate = { EngineSettings.isPackageName(it) && it !in ALWAYS },
                 onAdd = { name -> model.configure { it.copy(excludedPackages = (it.excludedPackages + name).distinct()) } },
                 onRemove = { name -> model.configure { it.copy(excludedPackages = it.excludedPackages - name) } },
                 icon = Icons.Default.RemoveCircleOutline,

@@ -97,7 +97,7 @@ class PrivilegeSelectorTest {
         val shizuku = shizukuPrivilege(PrivilegeStatus.PermissionRequired, shell)
         val root = rootPrivilege(PrivilegeStatus.Available(0))
         val selection = select(PrivilegeSelector(shizuku, root), PrivilegeChoice.AUTOMATIC, interactive = true)
-        assertEquals("Shizuku started through ADB cannot write /data/adb", root, selection.privilege)
+        assertEquals("Shizuku started through ADB cannot act as root", root, selection.privilege)
         assertEquals(1, shizuku.requests)
         assertEquals(
             listOf(

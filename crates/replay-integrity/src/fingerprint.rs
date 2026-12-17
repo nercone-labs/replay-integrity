@@ -170,14 +170,16 @@ impl Fingerprint {
                 Some(name) => (name.trim(), true),
                 None => (key.trim(), false),
             };
-            if !PropFile::is_entry(name, value.trim()) {
+            // The value as a prop file reads it back: without its surrounding whitespace.
+            let value = value.trim();
+            if !PropFile::is_entry(name, value) {
                 problems.push(format!("\"{key}\" cannot be written as a property"));
                 continue;
             }
             file.lines.push(if commented {
                 PropLine::Other(format!("#{name}={value}"))
             } else {
-                PropLine::Entry { key: name.to_string(), value: value.trim().to_string() }
+                PropLine::Entry { key: name.to_string(), value: value.to_string() }
             });
         }
         if problems.is_empty() { Ok(Fingerprint { file }) } else { Err(ReplayError::Rejected(problems)) }

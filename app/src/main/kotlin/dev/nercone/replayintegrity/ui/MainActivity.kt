@@ -115,9 +115,9 @@ object ReplayApp {
     }
 
     /**
-     * Asks for the notification permission once, after the configuration is first applied:
-     * notifications report failures of the runs after a boot and of the scheduled refreshes,
-     * which only happen from then on.
+     * Asks for the notification permission once, after an operation that applied the
+     * configuration on a device that is set up: notifications report failures of the runs after
+     * a boot and of the scheduled refreshes, which only happen from then on.
      */
     @Composable
     fun NotificationRequest(data: ScreenData, model: AppViewModel) {
@@ -127,7 +127,7 @@ object ReplayApp {
         val outcome = data.state.outcome
         LaunchedEffect(outcome) {
             val applied = outcome is Outcome.Refreshed || outcome is Outcome.Repaired || outcome is Outcome.Installed
-            if (applied && !settings.notificationsAsked && settings.notifyFailures &&
+            if (applied && settings.applied && !settings.notificationsAsked && settings.notifyFailures &&
                 context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) {
                 model.configure { it.copy(notificationsAsked = true) }

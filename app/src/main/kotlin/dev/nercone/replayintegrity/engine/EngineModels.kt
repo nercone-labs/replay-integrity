@@ -310,6 +310,16 @@ data class EngineSettings(
 
     companion object {
         fun override(key: String, value: Boolean): List<JsonElement> = listOf(JsonPrimitive(key), JsonPrimitive(value))
+
+        /**
+         * A package name as the engine accepts it (`Target::is_package_name`): two or more
+         * segments, each an ASCII letter followed by ASCII letters, digits or underscores. The
+         * engine refuses settings that name anything else, because they are written line by line
+         * into `target.txt`.
+         */
+        val PACKAGE_NAME = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
+
+        fun isPackageName(name: String): Boolean = PACKAGE_NAME.matches(name)
     }
 }
 
@@ -407,7 +417,12 @@ data class KeyRemovalReport(val removed: Int = 0, val kept: Int = 0)
 @Serializable
 data class ModuleOutput(val output: String = "")
 
-/** The spoof flags of PlayIntegrityFork that the engine writes, in its order. */
+/**
+ * The spoof flags of PlayIntegrityFork that the engine writes, in its order (`SpoofFlag::ALL` of
+ * the engine). The engine refuses settings that override any other key.
+ */
 object SpoofFlag {
     val ALL = listOf("spoofBuild", "spoofProps", "spoofProvider", "spoofSignature", "spoofVendingFinger", "spoofVendingSdk")
+
+    fun isKnown(key: String): Boolean = key in ALL
 }

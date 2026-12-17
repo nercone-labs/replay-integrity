@@ -19,6 +19,7 @@ import dev.nercone.replayintegrity.engine.Module
 import dev.nercone.replayintegrity.engine.OutdatedKey
 import dev.nercone.replayintegrity.engine.StatusReport
 import dev.nercone.replayintegrity.net.Downloader
+import dev.nercone.replayintegrity.net.KeyboxSource
 import dev.nercone.replayintegrity.privilege.PrivilegeChoice
 import dev.nercone.replayintegrity.privilege.PrivilegeStatus
 import dev.nercone.replayintegrity.privilege.PrivilegeSelection
@@ -104,7 +105,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     init {
         RefreshWorker.schedule(application, settings.value, replace = false)
         run(Operation.PREPARING) {
-            replay.discardImports()
             state.update { it.copy(ready = true) }
             // Shizuku sends its binder once this application comes to the foreground; choosing
             // before it arrives would pass it over for su without asking for its permission.
@@ -223,24 +223,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         name ?: uri.lastPathSegment.orEmpty()
     }
 
-    fun inspectKeybox(uri: Uri) = run(Operation.INSPECTING) {
-        state.update { it.copy(candidate = replay.inspectKeybox(uri, displayName(uri))) }
+    fun inspectKeybox(uri: Uri) = run(Operation.INSPECTING) { offer(replay.inspectKeybox(uri, displayName(uri))) }
+
+    fun inspectFingerprint(uri: Uri) = run(Operation.INSPECTING) { offer(replay.inspectFingerprint(uri, displayName(uri))) }
+
+    /**
+     * Shows `candidate` for the user to install or dismiss, in place of the one shown before,
+     * whose file is discarded: a keybox the user chose holds private keys, which must not stay in
+     * the cache once nothing can install them.
+     */
+    fun offer(candidate: Replay.Candidate?) {
+        val previous = state.value.candidate
+        state.update { it.copy(candidate = candidate) }
+        if (previous != null && previous != candidate) replay.scope.launch { replay.engine.directory.discard(previous.file) }
     }
 
-    fun inspectFingerprint(uri: Uri) = run(Operation.INSPECTING) {
-        state.update { it.copy(candidate = replay.inspectFingerprint(uri, displayName(uri))) }
-    }
-
+    /** Installs `candidate`, the file the user confirmed; `Replay.install` discards it whether or not it succeeds. */
     fun install(candidate: Replay.Candidate) = run(Operation.INSTALLING) {
         state.update { it.copy(candidate = null) }
         val repaired = replay.install(candidate)
         finish(Outcome.Installed(repaired), repaired.log)
     }
 
-    fun dismissCandidate() {
-        val candidate = state.value.candidate ?: return
-        state.update { it.copy(candidate = null) }
-        viewModelScope.launch { replay.discard(candidate.file) }
+    fun dismissCandidate() = offer(null)
+
+    /** The screen is gone for good: a file the user chose and did not install is discarded with it. */
+    override fun onCleared() {
+        offer(null)
     }
 
     fun installModule(component: Component, uri: Uri) = run(Operation.INSTALLING_MODULE) {
@@ -317,6 +326,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetSources() = configure { it.copy(keyboxSources = Downloader.DEFAULT_KEYBOX_SOURCES, fingerprintUrl = Downloader.DEFAULT_FINGERPRINT_URL) }
+
+    /** Replaces the keybox source at `index` with `source`, or adds it at the end when `index` is past the last one. */
+    fun saveKeyboxSource(index: Int, source: KeyboxSource) = configure {
+        val sources = it.keyboxSources
+        it.copy(keyboxSources = if (index in sources.indices) sources.mapIndexed { i, old -> if (i == index) source else old } else sources + source)
+    }
+
+    /** Removes the keybox source at `index`. */
+    fun removeKeyboxSource(index: Int) = configure { it.copy(keyboxSources = it.keyboxSources.filterIndexed { i, _ -> i != index }) }
 
     fun dismissOutcome() = state.update { it.copy(outcome = null) }
 

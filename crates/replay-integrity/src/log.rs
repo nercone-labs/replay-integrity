@@ -56,6 +56,13 @@ impl Log {
         Log { file, lines: Vec::new(), rotation_warned: false }
     }
 
+    /// The path the log at `path` is moved to when it is rotated: `<file>.old`, next to it.
+    pub fn old_path(path: &Path) -> PathBuf {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(".old");
+        PathBuf::from(name)
+    }
+
     /// Moves the file to `<file>.old` when it exceeds `Log::MAX_FILE_SIZE`.
     fn rotate(path: &Path) -> io::Result<()> {
         let file = match File::open(path) {
@@ -72,7 +79,7 @@ impl Log {
         // then names a new file, which must not be moved over the generation just moved.
         let held = file.metadata()?;
         match fs::metadata(path) {
-            Ok(current) if current.dev() == held.dev() && current.ino() == held.ino() => fs::rename(path, path.with_extension("log.old")),
+            Ok(current) if current.dev() == held.dev() && current.ino() == held.ino() => fs::rename(path, Log::old_path(path)),
             Ok(_) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error),
@@ -94,7 +101,7 @@ impl Log {
                     None
                 }
                 Err(_) if self.rotation_warned => None,
-                Err(error) => Some(format!("the log cannot be moved to {} and grows until it can be: {error}", path.with_extension("log.old").display())),
+                Err(error) => Some(format!("the log cannot be moved to {} and grows until it can be: {error}", Log::old_path(path).display())),
             },
             None => None,
         };
@@ -121,5 +128,78 @@ impl Log {
 
     pub fn error(&mut self, message: impl Into<String>) {
         self.write(LogLevel::Error, message);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A new directory of its own for the test `name`: tests run at once.
+    fn temporary_directory(name: &str) -> PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_nanos());
+        let directory = std::env::temp_dir().join(format!("engine-log-test-{}-{name}-{nanos}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    #[test]
+    fn each_line_is_kept_and_appended_to_the_file() {
+        let directory = temporary_directory("append");
+        let path = directory.join("engine.log");
+        let mut log = Log::new(Some(path.clone()));
+        log.info("first");
+        log.error("second");
+        assert_eq!(
+            log.lines.iter().map(|line| (line.level, line.message.as_str())).collect::<Vec<_>>(),
+            [(LogLevel::Info, "first"), (LogLevel::Error, "second")]
+        );
+        let text = fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].ends_with(" INFO first"), "{}", lines[0]);
+        assert!(lines[1].ends_with(" ERROR second"), "{}", lines[1]);
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_file_over_its_size_moves_to_its_old_generation_before_the_next_line() {
+        let directory = temporary_directory("rotate");
+        let path = directory.join("engine.log");
+        let full = "x".repeat(usize::try_from(Log::MAX_FILE_SIZE).unwrap() + 1);
+        fs::write(&path, &full).unwrap();
+        let mut log = Log::new(Some(path.clone()));
+        log.info("after");
+        assert_eq!(fs::read_to_string(directory.join("engine.log.old")).unwrap(), full);
+        assert!(fs::read_to_string(&path).unwrap().ends_with(" INFO after\n"));
+        assert!(log.lines.iter().all(|line| line.level == LogLevel::Info), "a rotation that succeeds warns of nothing");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_file_within_its_size_stays() {
+        let directory = temporary_directory("stay");
+        let path = directory.join("engine.log");
+        let within = "x".repeat(usize::try_from(Log::MAX_FILE_SIZE).unwrap());
+        fs::write(&path, &within).unwrap();
+        Log::new(Some(path.clone())).info("after");
+        assert!(!directory.join("engine.log.old").exists());
+        assert!(fs::read_to_string(&path).unwrap().starts_with(&within));
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn the_old_generation_is_the_name_with_old_appended() {
+        assert_eq!(Log::old_path(Path::new("/data/adb/x/replay.log")), Path::new("/data/adb/x/replay.log.old"));
+        assert_eq!(Log::old_path(Path::new("/data/adb/x/log")), Path::new("/data/adb/x/log.old"));
+        assert_eq!(Log::old_path(Path::new("/data/adb/x/engine.txt")), Path::new("/data/adb/x/engine.txt.old"));
+    }
+
+    #[test]
+    fn a_log_without_a_file_keeps_its_lines() {
+        let mut log = Log::new(None);
+        log.warning("only in memory");
+        assert_eq!(log.lines.len(), 1);
+        assert_eq!(log.lines[0].level, LogLevel::Warning);
     }
 }

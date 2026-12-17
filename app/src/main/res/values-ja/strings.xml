@@ -134,7 +134,7 @@
     <string name="boot_hook_installed">%1$s により毎回の起動時に修復</string>
     <string name="boot_hook_ran">%1$s により起動時に修復(最終:%2$s)</string>
     <string name="boot_hook_unsupported">ブートスクリプトを実行する root マネージャがないため、起動後にこのアプリが修復します</string>
-    <string name="boot_hook_pending">ブートフックはまだ導入されていません:「更新」か「修復」で導入されます</string>
+    <string name="boot_hook_pending">ブートフックはまだ導入されていません:「更新」で導入されます</string>
     <string name="boot_application_only">起動のたびにこのアプリが修復します</string>
     <string name="boot_off">起動時には何も実行しません</string>
     <string name="details_title">詳細</string>
@@ -197,7 +197,7 @@
     <string name="spoof_recommended">推奨</string>
     <string name="spoof_value_applied">適用値:%1$s</string>
     <string name="spoof_value_live">現在:%1$s</string>
-    <string name="spoof_help">推奨値は TEESimulator-RS で STRONG に到達する値です(キーストアプロバイダは偽装せず、Play ストアのフィンガープリントは Android 13 以降のみ偽装)。赤い値は別のスクリプトに書き換えられています。</string>
+    <string name="spoof_help">推奨値は TEESimulator-RS で STRONG に到達する値です(キーストアプロバイダは偽装せず、Play ストアのフィンガープリントは Android 13 以降のみ偽装)。警告が付いた値は別のスクリプトに書き換えられています。</string>
     <string name="security_patch_file">security_patch.txt</string>
     <string name="module_name">モジュール</string>
     <string name="module_version">バージョン</string>
@@ -283,7 +283,7 @@
     <string name="settings_boot">起動</string>
     <string name="settings_boot_hook">起動のたびに修復</string>
     <string name="settings_boot_hook_help">キーストアデーモンの起動前に root マネージャがエンジンを実行し、古い鍵の削除と偽装フラグの再適用を行います。</string>
-    <string name="settings_boot_hook_pending">次回の更新か修復で %1$s に導入されます</string>
+    <string name="settings_boot_hook_pending">次回の更新で %1$s に導入されます</string>
     <string name="settings_watch_packages">新しいアプリをすぐに追加</string>
     <string name="settings_watch_packages_help">システムの動作中、アプリがインストールされるとすぐに、次回の更新を待たずに構成証明の対象へ追加します。</string>
     <string name="settings_watch_packages_running">動作中: アプリのインストールと削除がすぐに構成証明の対象へ反映されます。</string>
@@ -373,7 +373,7 @@
     <string name="settings_end_background">バックグラウンドのアプリも終了</string>
     <string name="settings_end_background_help">再起動の後、ほかの対象アプリがすぐに鍵を求め直します。Play Integrity に必要なのは Play 開発者サービスと Play ストアの終了だけです。</string>
     <string name="targets_scope">対象</string>
-    <string name="targets_scope_help">Google Play は常に対象です。鍵の証明を自分で検証するアプリは、対象のときだけ通ります。対象を減らすと、より多くのアプリが端末自身のキーストアを使います。追加したパッケージは常に対象です。</string>
+    <string name="targets_scope_help">Google Play は常に対象です。鍵の証明を自分で検証するアプリは、対象のときだけ通ります。対象を減らすと、より多くのアプリが端末自身のキーストアを使います。追加したパッケージは、除外したものと Xposed マネージャーを除いて対象です。</string>
     <string name="target_scope_play">Google Play</string>
     <string name="target_scope_wallets">+ ウォレット</string>
     <string name="target_scope_all">すべてのアプリ</string>

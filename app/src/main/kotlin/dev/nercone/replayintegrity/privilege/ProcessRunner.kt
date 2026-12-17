@@ -1,5 +1,6 @@
 package dev.nercone.replayintegrity.privilege
 
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
@@ -16,7 +17,8 @@ object ProcessRunner {
      * How long the output is still read after the process ended, for both outputs together. A
      * child of the process (the engine started by `su`) may keep the output open after the
      * process itself ended or was killed, and the caller must not wait for it without end. An
-     * output still open then is reported as empty.
+     * output still open then is reported as empty, and closed, so that its reader and its
+     * descriptor do not stay with the application for as long as the child runs.
      */
     const val DRAIN_MILLIS = 5_000L
 
@@ -39,6 +41,17 @@ object ProcessRunner {
      */
     const val MAX_OUTPUT_BYTES = 16 * 1024 * 1024
 
+    /**
+     * Runs `command` as `run` does, and reports a process that cannot be started (a missing or
+     * non-executable file) as a result with `START_FAILURE_EXIT_CODE` and the error in stderr,
+     * as the privileged service reports it, instead of throwing.
+     */
+    fun result(command: List<String>, timeoutMillis: Long): CommandResult = try {
+        run(command, timeoutMillis)
+    } catch (error: IOException) {
+        CommandResult(START_FAILURE_EXIT_CODE, "", error.toString())
+    }
+
     fun run(command: List<String>, timeoutMillis: Long): CommandResult {
         val process = ProcessBuilder(command).start()
         process.outputStream.close()
@@ -57,7 +70,14 @@ object ProcessRunner {
         }
         val deadline = System.nanoTime() + DRAIN_MILLIS * 1_000_000
         readers.forEach { it.join(maxOf(1L, (deadline - System.nanoTime()) / 1_000_000)) }
-        return CommandResult(if (finished) process.exitValue() else TIMEOUT_EXIT_CODE, stdout.get(), stderr.get())
+        val result = CommandResult(if (finished) process.exitValue() else TIMEOUT_EXIT_CODE, stdout.get(), stderr.get())
+        if (readers.any { it.isAlive }) {
+            // Closing the output ends a read that waits for it on Android (`IoBridge` signals
+            // the blocked thread), so the reader ends instead of waiting for the child.
+            runCatching { process.inputStream.close() }
+            runCatching { process.errorStream.close() }
+        }
+        return result
     }
 
     /** Reads `input` until its end or `MAX_OUTPUT_BYTES`, as `readText` does but bounded. */

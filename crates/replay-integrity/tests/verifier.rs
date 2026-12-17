@@ -49,3 +49,21 @@ fn a_private_key_that_cannot_be_compared_is_treated_as_not_matching() {
     assert!(!offered.is_installable());
     assert!(offered.keys_to_write().is_empty());
 }
+
+#[test]
+fn a_clock_before_the_epoch_judges_no_validity() {
+    use attestation::ChainProblem;
+    use replay_integrity::Clock;
+    let document = KeyboxDocument::parse(TEST_KEYBOX).unwrap();
+    let verifier = Verifier::new(None);
+    let validity = |problem: &KeyProblem| matches!(problem, KeyProblem::Chain(ChainProblem::NotYetValid { .. } | ChainProblem::Expired { .. }));
+    // At the epoch, the certificates of the fixture are not valid yet.
+    let at_epoch = verifier.judge(&document, Clock { now: Time { seconds: 0 }, before_epoch: false });
+    assert!(at_epoch.keys.iter().any(|key| key.problems.iter().any(validity)));
+    // A clock before the epoch is certainly wrong: the validity is not judged, the rest is.
+    let wrong = verifier.judge(&document, Clock { now: Time { seconds: 0 }, before_epoch: true });
+    assert!(wrong.keys.iter().all(|key| !key.problems.iter().any(validity)));
+    // A later clock keeps whether it is wrong, and saturates rather than wraps.
+    let clock = Clock { now: Time { seconds: i64::MAX - 1 }, before_epoch: true };
+    assert_eq!(clock.after(10), Clock { now: Time { seconds: i64::MAX }, before_epoch: true });
+}

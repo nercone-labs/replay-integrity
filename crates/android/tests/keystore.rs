@@ -91,3 +91,19 @@ fn a_missing_client_is_not_available() {
     assert!(matches!(keystore.delete(own("-u"), own("-g"), "k"), Err(CommandError::Spawn { .. })));
     let _ = fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn an_alias_the_client_cannot_name_is_refused_before_it_runs() {
+    // The client reads `--name` with `GetSwitchValueASCII`, which gives an empty string for text
+    // that is not ASCII: it would name the key with the empty alias, not the one asked for.
+    assert!(DeviceKeystore::can_name("integrity.api.key.alias"));
+    assert!(!DeviceKeystore::can_name(""));
+    assert!(!DeviceKeystore::can_name("clé"));
+    let directory = temporary_directory("an_alias_the_client_cannot_name_is_refused_before_it_runs");
+    let keystore = DeviceKeystore::new(client(&directory, 0));
+    for alias in ["", "clé", "鍵"] {
+        assert!(matches!(keystore.delete(own("-u"), own("-g"), alias), Err(CommandError::Spawn { .. })), "{alias:?}");
+    }
+    assert!(!directory.join("record").exists(), "the client ran");
+    let _ = fs::remove_dir_all(&directory);
+}

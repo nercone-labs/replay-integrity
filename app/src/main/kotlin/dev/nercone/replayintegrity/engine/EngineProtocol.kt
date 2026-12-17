@@ -57,18 +57,24 @@ object EngineProtocol {
     const val MESSAGE_LENGTH = 500
 
     /**
-     * The result of a run of the engine. A run that could not start or that timed out before it
-     * printed its response fails with that reason; `stderr` explains a missing or invalid
-     * response, such as the refusal of `su`, which prints nothing on the output.
+     * The result of a run of the engine. A run that could not start, or that was killed at its
+     * timeout, and printed no response it finished fails with that reason, whatever it printed
+     * before; `stderr` explains a missing or invalid response, such as the refusal of `su`,
+     * which prints nothing on the output. A response printed before the timeout is taken.
      */
     fun <T> read(json: Json, output: CommandResult, serializer: KSerializer<T>): EngineResult<T> {
-        if (output.exitCode == ProcessRunner.START_FAILURE_EXIT_CODE && output.stdout.isBlank()) {
-            throw EngineException(EngineException.OUTPUT, "the engine could not be started: ${output.stderr.take(MESSAGE_LENGTH)}", emptyList())
+        val response = try {
+            decode(json, output.stdout, output.stderr)
+        } catch (error: EngineException) {
+            throw when (output.exitCode) {
+                ProcessRunner.START_FAILURE_EXIT_CODE ->
+                    EngineException(EngineException.OUTPUT, "the engine could not be started: ${output.stderr.take(MESSAGE_LENGTH)}", emptyList())
+                ProcessRunner.TIMEOUT_EXIT_CODE ->
+                    EngineException(EngineException.TIMEOUT, "the engine did not finish in time: ${output.stderr.take(MESSAGE_LENGTH)}", emptyList())
+                else -> error
+            }
         }
-        if (output.exitCode == ProcessRunner.TIMEOUT_EXIT_CODE && output.stdout.isBlank()) {
-            throw EngineException(EngineException.TIMEOUT, "the engine did not finish in time: ${output.stderr.take(MESSAGE_LENGTH)}", emptyList())
-        }
-        return result(json, decode(json, output.stdout, output.stderr), serializer)
+        return result(json, response, serializer)
     }
 
     /** The response the engine printed last in `stdout`. */

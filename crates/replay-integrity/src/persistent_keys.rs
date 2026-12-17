@@ -8,7 +8,7 @@ use der::Time;
 use serde::Serialize;
 use x509::Certificate;
 
-use crate::{KeyRemoval, KeyRemovalSettings, Log, ReplayError, TargetList};
+use crate::{DataInput, KeyRemoval, KeyRemovalSettings, Log, ReplayError, TargetList};
 
 /// A key that TEESimulator-RS generated for an application and keeps in `persistent_keys/`,
 /// with the certificate chain it attested the key with.
@@ -52,20 +52,29 @@ impl PersistedKey {
     pub const MAX_PRIVATE_KEY: i32 = 8192;
     pub const MAX_CERTIFICATES: i32 = 10;
     pub const MAX_CERTIFICATE: i32 = 65536;
+    /// The application IDs of applications (`Process.FIRST_APPLICATION_UID` to
+    /// `Process.LAST_APPLICATION_UID`), whose keys TEESimulator-RS generates.
+    pub const APPLICATION_IDS: std::ops::RangeInclusive<u32> = 10_000..=19_999;
 
     /// Reads the header and the chain of a persisted key. The layout is that of
     /// `GeneratedKeyPersistence.save` (Java `DataOutputStream`, big-endian): version,
     /// security level, uid, alias (`writeUTF`), namespace, attestation-key flag, algorithm, key
     /// size, curve, purposes, digests, private key, then the chain.
     pub fn parse(path: &Path, bytes: &[u8]) -> Option<PersistedKey> {
-        let mut input = Input { bytes, position: 0 };
+        let mut input = DataInput::new(bytes);
         if input.int()? != PersistedKey::FORMAT_VERSION {
             return None;
         }
         input.int()?;
         let uid = u32::try_from(input.int()?).ok()?;
         let (alias, alias_exact) = input.utf()?;
-        input.skip(8 + 1 + 4 + 4 + 4)?;
+        // The namespace, the attestation-key flag, the algorithm, the key size and the curve.
+        input.long()?;
+        input.byte()?;
+        for _ in 0..3 {
+            input.int()?;
+        }
+        // The purposes and the digests.
         for _ in 0..2 {
             let count = input.bounded(PersistedKey::MAX_LIST)?;
             input.skip(count * 4)?;
@@ -124,6 +133,14 @@ impl PersistedKey {
         self.signer().is_some_and(|signer| !signers.contains(&signer))
     }
 
+    /// Whether the key belongs to an application: its user is in the range of applications
+    /// (`APPLICATION_IDS`) of some user. The user is read from the file, and only an
+    /// application's key is ever deleted through the keystore as its user, never one that names
+    /// root, the system or another service.
+    pub fn is_of_application(&self) -> bool {
+        PersistedKey::APPLICATION_IDS.contains(&PackageList::app_id(self.uid))
+    }
+
     /// The attestation extension of the certificate of the key. `None` when the key has no
     /// certificate, the certificate has no attestation extension, or either cannot be read.
     pub fn key_description(&self) -> Option<KeyDescription> {
@@ -131,13 +148,18 @@ impl PersistedKey {
         KeyDescription::parse(&certificate.extension(KeyDescription::EXTENSION)?.value).ok()
     }
 
-    /// The packages the key belongs to: those its attestation names (`attestationApplicationId`)
-    /// and those of `packages` (the package list) that run as its user. Either alone may be
-    /// missing: a key attested without an application ID, or a package list that cannot be read.
-    pub fn packages(&self, packages: &[PackageEntry]) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .key_description()
-            .map(|description| [description.software_enforced, description.hardware_enforced].into_iter().flat_map(|list| list.application_packages).collect())
+    /// The packages the key belongs to: those its attestation names (`attestationApplicationId`
+    /// of `description`, the key's `key_description`) and those of `packages` (the package list)
+    /// that run as its user. Either alone may be missing: a key attested without an application
+    /// ID, or a package list that cannot be read.
+    pub fn packages(&self, description: Option<&KeyDescription>, packages: &[PackageEntry]) -> Vec<String> {
+        let mut names: Vec<String> = description
+            .map(|description| {
+                [&description.software_enforced, &description.hardware_enforced]
+                    .into_iter()
+                    .flat_map(|list| list.application_packages.iter().cloned())
+                    .collect()
+            })
             .unwrap_or_default();
         let app_id = PackageList::app_id(self.uid);
         names.extend(packages.iter().filter(|entry| entry.app_id == app_id).map(|entry| entry.name.clone()));
@@ -248,48 +270,6 @@ impl OutdatedKey {
                 KeyRemoval::WhenReplaced => true,
             },
             OutdatedReason::OldPatch => category == KeyCategory::Integrity && removal.integrity_patch,
-        })
-    }
-}
-
-struct Input<'a> {
-    bytes: &'a [u8],
-    position: usize,
-}
-
-impl<'a> Input<'a> {
-    fn take(&mut self, length: usize) -> Option<&'a [u8]> {
-        let end = self.position.checked_add(length)?;
-        let slice = self.bytes.get(self.position..end)?;
-        self.position = end;
-        Some(slice)
-    }
-
-    fn skip(&mut self, length: usize) -> Option<()> {
-        self.take(length).map(|_| ())
-    }
-
-    fn int(&mut self) -> Option<i32> {
-        self.take(4).map(|bytes| i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-    }
-
-    /// A length that must be in `0..=max`.
-    fn bounded(&mut self, max: i32) -> Option<usize> {
-        let value = self.int()?;
-        if (0..=max).contains(&value) { usize::try_from(value).ok() } else { None }
-    }
-
-    /// A string of `DataOutputStream.writeUTF`: a 16-bit length and modified UTF-8, which
-    /// equals UTF-8 for the characters of key aliases (it differs only for NUL and for
-    /// characters outside the Basic Multilingual Plane, whose encodings are not valid UTF-8).
-    /// Returns the string and whether it was read exactly; when it was not, the bytes that
-    /// are not UTF-8 are replaced by U+FFFD.
-    fn utf(&mut self) -> Option<(String, bool)> {
-        let length = self.take(2).map(|bytes| usize::from(u16::from_be_bytes([bytes[0], bytes[1]])))?;
-        let bytes = self.take(length)?;
-        Some(match std::str::from_utf8(bytes) {
-            Ok(text) => (text.to_string(), true),
-            Err(_) => (String::from_utf8_lossy(bytes).into_owned(), false),
         })
     }
 }

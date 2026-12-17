@@ -47,6 +47,8 @@ pub struct Certificate {
     pub not_after: Time,
     /// The encoding of the SubjectPublicKeyInfo.
     pub subject_public_key_info: Vec<u8>,
+    /// The public key of the SubjectPublicKeyInfo, parsed.
+    pub public_key: PublicKey,
     pub extensions: Vec<Extension>,
 }
 
@@ -87,7 +89,7 @@ impl Certificate {
         if serial.is_negative() {
             return Err(X509Error::Structure("a certificate serial number is negative"));
         }
-        if serial.bytes.iter().all(|byte| *byte == 0) {
+        if serial.is_zero() {
             return Err(X509Error::Structure("a certificate serial number is zero"));
         }
         let serial = serial.bytes.to_vec();
@@ -104,10 +106,17 @@ impl Certificate {
         validity.finish()?;
         let subject = Name::from_element(&fields.read()?)?;
         let key = fields.expect(Tag::SEQUENCE)?;
-        PublicKey::from_subject_public_key_info(key.encoded)?;
+        let public_key = PublicKey::from_subject_public_key_info(key.encoded)?;
         let subject_public_key_info = key.encoded.to_vec();
-        // issuerUniqueID and subjectUniqueID (RFC 5280 4.1.2.8): only versions 2 and 3 may carry them.
-        let unique_ids = fields.read_optional(Tag::context(1, false))?.is_some() | fields.read_optional(Tag::context(2, false))?.is_some();
+        // issuerUniqueID and subjectUniqueID (RFC 5280 4.1.2.8), each an IMPLICIT BIT STRING:
+        // only versions 2 and 3 may carry them.
+        let mut unique_ids = false;
+        for number in [1, 2] {
+            if let Some(unique_id) = fields.read_optional(Tag::context(number, false))? {
+                Element { tag: Tag::BIT_STRING, ..unique_id }.bit_string()?;
+                unique_ids = true;
+            }
+        }
         if version == 1 && unique_ids {
             return Err(X509Error::Structure("a version 1 certificate must not carry unique identifiers"));
         }
@@ -124,10 +133,26 @@ impl Certificate {
             }
         };
         fields.finish()?;
-        Ok(Certificate { der: der.to_vec(), version, serial, signature_algorithm, issuer, subject, not_before, not_after, subject_public_key_info, extensions })
+        Ok(Certificate {
+            der: der.to_vec(),
+            version,
+            serial,
+            signature_algorithm,
+            issuer,
+            subject,
+            not_before,
+            not_after,
+            subject_public_key_info,
+            public_key,
+            extensions,
+        })
     }
 
-    fn parse_extensions(mut list: Reader) -> Result<Vec<Extension>, X509Error> {
+    /// Parses the contents of `Extensions` (RFC 5280 4.1): one extension or more, each at most once.
+    pub fn parse_extensions(mut list: Reader) -> Result<Vec<Extension>, X509Error> {
+        if list.is_empty() {
+            return Err(X509Error::Structure("a certificate has an empty list of extensions"));
+        }
         let mut extensions: Vec<Extension> = Vec::new();
         while !list.is_empty() {
             let extension = list.expect(Tag::SEQUENCE)?;
@@ -161,9 +186,8 @@ impl Certificate {
         Integer::new(&self.serial).ok().and_then(|serial| serial.to_hex()).unwrap_or_default()
     }
 
-    pub fn public_key(&self) -> PublicKey {
-        // Checked by `parse`.
-        PublicKey::from_subject_public_key_info(&self.subject_public_key_info).expect("the public key was checked when parsing")
+    pub fn public_key(&self) -> &PublicKey {
+        &self.public_key
     }
 
     pub fn extension(&self, id: &[u64]) -> Option<&Extension> {

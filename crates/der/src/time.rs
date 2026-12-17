@@ -10,25 +10,36 @@ impl Time {
     /// Decodes a UTCTime in the form DER requires, `YYMMDDHHMMSSZ` (X.690 11.8). As RFC 5280
     /// 4.1.2.5.1 specifies, years 50 to 99 are 1950 to 1999 and 00 to 49 are 2000 to 2049.
     pub fn from_utc_time(contents: &[u8]) -> Result<Time, DERError> {
-        let digits = Time::digits(contents, 12)?;
+        let digits: [i64; 12] = Time::digits(contents)?;
         let year = digits[0] * 10 + digits[1];
         let year = if year >= 50 { 1900 + year } else { 2000 + year };
         Time::from_fields(year, &digits[2..])
     }
 
-    /// Decodes a GeneralizedTime in the form DER requires, `YYYYMMDDHHMMSSZ` without fractions
-    /// (X.690 11.7, RFC 5280 4.1.2.5.2).
+    /// Decodes a GeneralizedTime in the form RFC 5280 4.1.2.5.2 requires of certificates,
+    /// `YYYYMMDDHHMMSSZ`: the form of X.690 11.7, without the fraction of a second that DER
+    /// would allow.
     pub fn from_generalized_time(contents: &[u8]) -> Result<Time, DERError> {
-        let digits = Time::digits(contents, 14)?;
+        let digits: [i64; 14] = Time::digits(contents)?;
         let year = digits[0] * 1000 + digits[1] * 100 + digits[2] * 10 + digits[3];
         Time::from_fields(year, &digits[4..])
     }
 
-    fn digits(contents: &[u8], count: usize) -> Result<Vec<i64>, DERError> {
-        if contents.len() != count + 1 || contents[count] != b'Z' || !contents[..count].iter().all(u8::is_ascii_digit) {
-            return Err(DERError::InvalidValue("a time is not in the form DER requires"));
+    /// The `COUNT` decimal digits of `contents`, which must be followed by `Z` and nothing else.
+    fn digits<const COUNT: usize>(contents: &[u8]) -> Result<[i64; COUNT], DERError> {
+        let invalid = DERError::InvalidValue("a time is not in the form DER requires");
+        let (digits, zone) = contents.split_at_checked(COUNT).ok_or(invalid.clone())?;
+        if zone != b"Z" {
+            return Err(invalid);
         }
-        Ok(contents[..count].iter().map(|digit| i64::from(digit - b'0')).collect())
+        let mut values = [0; COUNT];
+        for (value, digit) in values.iter_mut().zip(digits) {
+            if !digit.is_ascii_digit() {
+                return Err(invalid);
+            }
+            *value = i64::from(digit - b'0');
+        }
+        Ok(values)
     }
 
     /// `fields` holds two digits each of month, day, hour, minute and second.

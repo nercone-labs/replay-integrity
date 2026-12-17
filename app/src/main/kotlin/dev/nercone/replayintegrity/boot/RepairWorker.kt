@@ -9,18 +9,19 @@ import kotlinx.coroutines.CancellationException
 
 /**
  * Repairs the attestation configuration after a boot: rebuilds the target list, re-applies the
- * spoof flags and the security patch, and removes stale persisted keys, without restarting the
- * Play processes the system has just started (the keystore daemon is restarted only when it may
- * hold a removed key). A privilege that is ready at once (su) is used at once; when Shizuku (or
+ * spoof flags and the security patch, and removes stale persisted keys. It restarts nothing the
+ * system has just started, unless it removed a key and restarts are allowed: the keystore daemon
+ * may then hold the removed key, and it is restarted with the Play processes. A privilege that is ready at once (su) is used at once; when Shizuku (or
  * Sui) may provide it, its binder is awaited first, because Shizuku starts after this application.
  */
 class RepairWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
         val replay = (applicationContext as ReplayApplication).replay
+        // The settings are read again: the user may have turned the repair off since the boot.
+        val settings = replay.settings.values.value
+        if (!settings.applied || !settings.repairAfterBoot) return Result.success()
         val notifier = Notifier(applicationContext)
-        if (replay.awaitsShizuku() && replay.selectPrivilege().privilege == null) {
-            replay.shizuku.awaitBinder(BINDER_TIMEOUT_MILLIS)
-        }
+        replay.awaitPrivilege()
         return try {
             replay.repair(restart = false)
             notifier.cancel(Notifier.BOOT)
@@ -39,6 +40,5 @@ class RepairWorker(context: Context, parameters: WorkerParameters) : CoroutineWo
 
     companion object {
         const val NAME = "repair-after-boot"
-        const val BINDER_TIMEOUT_MILLIS = 120_000L
     }
 }

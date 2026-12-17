@@ -325,7 +325,11 @@ object AttestationScreen {
         )
     }
 
-    /** Whether the engine accepts `candidate` for installation: a keybox needs a key that matches its certificate. */
+    /**
+     * Whether `candidate` is offered for installation. A keybox needs every key to match its
+     * certificate: stricter than the engine, which accepts a keybox with one matching key, so
+     * that a file the user chose by hand is installed only when nothing in it is doubtful.
+     */
     fun installable(candidate: Replay.Candidate): Boolean = when (candidate) {
         is Replay.Candidate.Keybox -> candidate.verdict.keys.isNotEmpty() && candidate.verdict.keys.none { key -> key.problems.any { it.kind == Problem.KIND_MISMATCH } }
         is Replay.Candidate.Fingerprint -> candidate.report.ok

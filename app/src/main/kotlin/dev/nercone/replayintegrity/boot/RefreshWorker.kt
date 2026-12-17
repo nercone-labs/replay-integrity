@@ -28,9 +28,7 @@ class RefreshWorker(context: Context, parameters: WorkerParameters) : CoroutineW
         if (!settings.applied || settings.refreshHours == 0) return Result.success()
         val notifier = Notifier(applicationContext)
         // The work may start the process in the background, before the Shizuku binder arrives.
-        if (replay.awaitsShizuku() && replay.selectPrivilege().privilege == null) {
-            replay.shizuku.awaitBinder(RepairWorker.BINDER_TIMEOUT_MILLIS)
-        }
+        replay.awaitPrivilege()
         val problems = try {
             replay.refresh().problems
         } catch (error: CancellationException) {

@@ -19,8 +19,14 @@ impl<'a> Integer<'a> {
         }
     }
 
+    /// Whether the number is negative: the sign bit of its first byte is set.
     pub fn is_negative(&self) -> bool {
-        self.bytes[0] & 0x80 != 0
+        self.bytes.first().is_some_and(|byte| byte & 0x80 != 0)
+    }
+
+    /// Whether the number is zero.
+    pub fn is_zero(&self) -> bool {
+        self.bytes.iter().all(|byte| *byte == 0)
     }
 
     /// The bytes of a non-negative number without the leading zero byte of the sign.

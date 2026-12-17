@@ -134,7 +134,7 @@
     <string name="boot_hook_installed">Repaired at every boot through %1$s</string>
     <string name="boot_hook_ran">Repaired at boot through %1$s, last on %2$s</string>
     <string name="boot_hook_unsupported">No root manager runs boot scripts; this application repairs after the boot</string>
-    <string name="boot_hook_pending">The boot hook is not installed yet: refresh or repair to install it</string>
+    <string name="boot_hook_pending">The boot hook is not installed yet: refresh to install it</string>
     <string name="boot_application_only">This application repairs after every boot</string>
     <string name="boot_off">Nothing runs at boot</string>
     <string name="details_title">Details</string>
@@ -197,7 +197,7 @@
     <string name="spoof_recommended">Recommended</string>
     <string name="spoof_value_applied">applied: %1$s</string>
     <string name="spoof_value_live">now: %1$s</string>
-    <string name="spoof_help">Recommended values reach STRONG with TEESimulator-RS: the keystore provider is not spoofed, and the Play Store fingerprint only on Android 13 and later. A value shown in red was changed by another script.</string>
+    <string name="spoof_help">Recommended values reach STRONG with TEESimulator-RS: the keystore provider is not spoofed, and the Play Store fingerprint only on Android 13 and later. A value marked with a warning was changed by another script.</string>
     <string name="security_patch_file">security_patch.txt</string>
     <string name="module_name">Module</string>
     <string name="module_version">Version</string>
@@ -283,7 +283,7 @@
     <string name="settings_boot">Boot</string>
     <string name="settings_boot_hook">Repair at every boot</string>
     <string name="settings_boot_hook_help">The root manager runs the engine before the keystore daemon starts: stale keys are removed and the spoof flags re-applied.</string>
-    <string name="settings_boot_hook_pending">Installed for %1$s at the next refresh or repair</string>
+    <string name="settings_boot_hook_pending">Installed for %1$s at the next refresh</string>
     <string name="settings_watch_packages">Add new apps at once</string>
     <string name="settings_watch_packages_help">While the system runs, the engine adds an app to the attestation targets as soon as it is installed, instead of at the next refresh.</string>
     <string name="settings_watch_packages_running">Running: installed and removed apps update the attestation targets at once.</string>
@@ -379,7 +379,7 @@
     <string name="settings_end_background">Also end background applications</string>
     <string name="settings_end_background_help">After a restart, other targets ask for their keys again at once. Play Integrity needs only Play services and the Play Store ended.</string>
     <string name="targets_scope">Targets</string>
-    <string name="targets_scope_help">Google Play is always a target. Applications that check key attestation themselves pass only as targets; fewer targets leave more applications with the device\'s own keystore. Added packages are always targets.</string>
+    <string name="targets_scope_help">Google Play is always a target. Applications that check key attestation themselves pass only as targets; fewer targets leave more applications with the device\'s own keystore. Added packages are targets unless they are excluded or are an Xposed manager.</string>
     <string name="target_scope_play">Google Play</string>
     <string name="target_scope_wallets">+ wallets</string>
     <string name="target_scope_all">All applications</string>

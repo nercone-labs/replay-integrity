@@ -1015,6 +1015,19 @@ fn an_alias_that_is_not_ascii_is_not_given_to_the_keystore() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[test]
+fn an_empty_alias_is_not_given_to_the_keystore() {
+    // An empty alias names no key the client can delete: the keystore is not asked, and the
+    // inert file is removed instead of being kept as stale on every apply.
+    let (root, layout, key) = root_with_a_stale_key(b"");
+    keystore_client(&layout, 4);
+    let mut engine = Engine::new(layout.clone());
+    let report = engine.apply(&removing_every_key(), ApplyMode::EarlyBoot, None).unwrap();
+    assert_eq!((report.stale_keys_removed, report.stale_keys_kept), (1, 0));
+    assert!(!key.exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// Certificates in the layout of the keys that TEESimulator-RS generates, attesting the patch
 /// 2026-10-05: one for Google Play services and one for another application. They are built
 /// by `fixtures/attested-keys.py` from the schema of the attestation extension, self-signed with
@@ -1287,19 +1300,19 @@ fn the_category_of_a_key_follows_its_packages_and_alias() {
     let list = android::PackageList::parse("com.google.android.gms 10150 0 /data\ncom.google.android.gsf 10150 0 /data\ncom.example.bank 10200 0 /data\n");
     // From the attestation: the Play Store's key under the integrity alias.
     let store = key(10_999, INTEGRITY.as_bytes(), PLAY_STORE_KEY_2026_10_05);
-    assert_eq!(KeyCategory::of(&store, &store.packages(&[])), KeyCategory::Integrity);
+    assert_eq!(KeyCategory::of(&store, &store.packages(store.key_description().as_ref(), &[])), KeyCategory::Integrity);
     // Another application under the same alias is not the integrity key.
     let app = key(10_999, INTEGRITY.as_bytes(), APP_KEY_2026_10_05);
-    assert_eq!(KeyCategory::of(&app, &app.packages(&[])), KeyCategory::Application);
+    assert_eq!(KeyCategory::of(&app, &app.packages(app.key_description().as_ref(), &[])), KeyCategory::Application);
     // From the package list, for a key without an attestation, in another user too.
     let services = key(1_010_150, b"tapandpay", b"leaf");
-    assert_eq!(services.packages(&list), ["com.google.android.gms", "com.google.android.gsf"]);
-    assert_eq!(KeyCategory::of(&services, &services.packages(&list)), KeyCategory::Play);
+    assert_eq!(services.packages(services.key_description().as_ref(), &list), ["com.google.android.gms", "com.google.android.gsf"]);
+    assert_eq!(KeyCategory::of(&services, &services.packages(services.key_description().as_ref(), &list)), KeyCategory::Play);
     let integrity = key(10_150, INTEGRITY.as_bytes(), b"leaf");
-    assert_eq!(KeyCategory::of(&integrity, &integrity.packages(&list)), KeyCategory::Integrity);
+    assert_eq!(KeyCategory::of(&integrity, &integrity.packages(integrity.key_description().as_ref(), &list)), KeyCategory::Integrity);
     // A key whose packages are not known is an application's: the most careful category.
     let unknown = key(10_300, INTEGRITY.as_bytes(), b"leaf");
-    assert!(unknown.packages(&list).is_empty());
+    assert!(unknown.packages(unknown.key_description().as_ref(), &list).is_empty());
     assert_eq!(KeyCategory::of(&unknown, &[]), KeyCategory::Application);
 }
 
@@ -1475,4 +1488,91 @@ fn an_invalid_status_list_falls_back_to_the_saved_one() {
     engine.apply(&Settings::default(), ApplyMode::NoRestart, Some("{")).unwrap();
     assert_eq!(engine.store.status_list().as_deref(), Some(list));
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_keystore_is_asked_as_an_application_only() {
+    // Applications run as 10000 to 19999 of their user (`Process.FIRST_APPLICATION_UID` to
+    // `LAST_APPLICATION_UID`). A system application may share the system user 1000, and a
+    // persisted file can name any user, root included: the keystore client is never run as one
+    // of those, and the key's file is removed alone.
+    let (root, layout, key) = root_with_a_stale_key(b"settings.key");
+    fs::remove_file(&key).unwrap();
+    let key = layout.tricky_store().join("persistent_keys").join("system.bin");
+    fs::write(&key, persisted_key(1_000, b"settings.key", b"an old attestation key")).unwrap();
+    write_packages_list(&layout, &[("com.android.settings", 1_000)]);
+    fs::write(layout.tricky_store().join("target.txt"), "com.android.settings!\n").unwrap();
+    // A client that would keep the key if it were asked.
+    keystore_client(&layout, 4);
+    let mut engine = Engine::new(layout.clone());
+    let report = engine.apply(&removing_every_key(), ApplyMode::EarlyBoot, None).unwrap();
+    assert_eq!((report.stale_keys_removed, report.stale_keys_kept), (1, 0));
+    assert!(!key.exists());
+    assert!(engine.log.lines.iter().any(|line| line.message.contains("not an application's")), "{:?}", engine.log.lines);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_application_user_of_any_user_is_one() {
+    let key = |uid: u32| PersistedKey::parse(Path::new("x.bin"), &persisted_key(uid, b"k", b"signer")).unwrap();
+    for uid in [10_000, 19_999, 1_010_000, 1_019_999] {
+        assert!(key(uid).is_of_application(), "{uid}");
+    }
+    for uid in [0, 1_000, 2_000, 9_999, 20_000, 1_000_000, 1_001_000, 1_099_999] {
+        assert!(!key(uid).is_of_application(), "{uid}");
+    }
+}
+
+#[test]
+fn a_device_key_is_left_alone_under_another_module_than_teesimulator() {
+    // Another module in `tricky_store` (TrickyStore, or a fork) handles keys its own way, which
+    // was never verified: its keystore is not asked, and the file it does not read is removed.
+    let (root, layout, key) = root_with_a_stale_key(b"integrity.api.key.alias");
+    write_module(&layout.modules().join("tricky_store"), "Tricky Store");
+    keystore_client(&layout, 4);
+    let mut engine = Engine::new(layout.clone());
+    let report = engine.apply(&Settings::default(), ApplyMode::EarlyBoot, None).unwrap();
+    assert_eq!((report.stale_keys_removed, report.stale_keys_kept), (1, 0));
+    assert!(!key.exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_alias_with_nul_is_not_given_to_the_keystore() {
+    // An argument of a command ends at its first NUL, so the client would be given another
+    // alias; `writeUTF` never writes the byte, but a damaged file can hold it.
+    let (root, layout, key) = root_with_a_stale_key(b"key\0name");
+    keystore_client(&layout, 4);
+    let mut engine = Engine::new(layout.clone());
+    assert!(engine.stale_keys(&removing_every_key().key_removal, None).unwrap()[0].key.alias_exact);
+    let report = engine.apply(&removing_every_key(), ApplyMode::EarlyBoot, None).unwrap();
+    assert_eq!((report.stale_keys_removed, report.stale_keys_kept), (1, 0));
+    assert!(!key.exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn boot_and_watch_refuse_what_is_not_a_package_name() {
+    // The hook removes itself when its application is not installed; a value that cannot name a
+    // package must not be taken for an application that is gone.
+    let root = temporary_root();
+    let layout = Layout::new(&root);
+    let mut engine = Engine::new(layout.clone());
+    for package in ["", "../x", "com.example app", "com..example"] {
+        assert!(Engine::require_package_name(package).is_err(), "{package:?}");
+        assert!(engine.boot(package).is_err(), "{package:?}");
+        assert!(engine.watch(package, &PackageWatcher::new(&layout)).is_err(), "{package:?}");
+    }
+    assert!(Engine::require_package_name("com.example.app").is_ok());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_commented_json_entry_is_written_on_one_line_without_its_surrounding_whitespace() {
+    // A value is read back from a prop file without its surrounding whitespace, and a commented
+    // entry keeps to one line as an entry does.
+    let fingerprint = Fingerprint::read(r#"{"MODEL": "Pixel", "//*.security_patch": " 2026-11-05\n"}"#).unwrap();
+    let rendered = fingerprint.file.render();
+    assert!(rendered.lines().any(|line| line == "#*.security_patch=2026-11-05"), "{rendered:?}");
+    assert_eq!(rendered.lines().filter(|line| line.trim().is_empty()).count(), 0, "{rendered:?}");
 }

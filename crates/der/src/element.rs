@@ -35,8 +35,9 @@ impl<'a> Element<'a> {
         Ok(Reader::new(self.contents))
     }
 
-    fn require(&self, tag: Tag) -> Result<(), DERError> {
-        if self.tag.number != tag.number || self.tag.class != tag.class || self.tag.constructed != tag.constructed {
+    /// Fails unless the element has `tag`, its class, number and form alike.
+    pub fn require(&self, tag: Tag) -> Result<(), DERError> {
+        if self.tag != tag {
             return Err(DERError::UnexpectedTag { expected: tag, found: self.tag });
         }
         Ok(())

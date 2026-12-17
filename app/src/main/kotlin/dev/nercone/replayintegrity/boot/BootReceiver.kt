@@ -51,7 +51,7 @@ class BootReceiver : BroadcastReceiver() {
      */
     fun updated(context: Context) {
         val settings = settingsOf(context)
-        if (!settings.applied) return
+        if (!settings.reinstallsHook) return
         val request = OneTimeWorkRequestBuilder<HookWorker>()
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
             .build()

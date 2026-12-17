@@ -30,6 +30,20 @@ pub struct State {
     pub booted_at: Option<u64>,
 }
 
+/// `Store::APPLY_LOCK`, held until it is dropped: the proof, for the operations that take one,
+/// that their caller holds the lock while they read the settings and write the configuration.
+#[derive(Debug)]
+pub struct ApplyLock {
+    file: std::fs::File,
+}
+
+impl ApplyLock {
+    /// The open lock file.
+    pub fn file(&self) -> &std::fs::File {
+        &self.file
+    }
+}
+
 /// The directory of the engine, `/data/adb/replay-integrity`, readable by root only:
 /// `state.json`, the settings applied last (`settings.json`), the installed fingerprint
 /// (`fingerprint.prop`), the keybox replaced last (`previous-keybox.xml`), the certificate
@@ -143,9 +157,13 @@ impl Store {
     }
 
     /// Takes `APPLY_LOCK`, waiting for another holder.
-    pub fn lock_apply(&self) -> Result<std::fs::File, ReplayError> {
+    ///
+    /// The lock is one of the file description that this call opens, so a process that called
+    /// it once and calls it again waits for itself for ever. The work that must run under the
+    /// lock therefore takes the `ApplyLock` it is given, rather than taking the lock itself.
+    pub fn lock_apply(&self) -> Result<ApplyLock, ReplayError> {
         self.create()?;
-        Files::lock(&self.directory.join(Store::APPLY_LOCK), Store::FILE_MODE)
+        Ok(ApplyLock { file: Files::lock(&self.directory.join(Store::APPLY_LOCK), Store::FILE_MODE)? })
     }
 
     pub fn previous_keybox(&self) -> PathBuf {

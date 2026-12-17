@@ -16,9 +16,8 @@ import kotlinx.coroutines.CancellationException
 class HookWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
         val replay = (applicationContext as ReplayApplication).replay
-        if (replay.awaitsShizuku() && replay.selectPrivilege().privilege == null) {
-            replay.shizuku.awaitBinder(RepairWorker.BINDER_TIMEOUT_MILLIS)
-        }
+        if (!replay.settings.values.value.reinstallsHook) return Result.success()
+        replay.awaitPrivilege()
         return try {
             replay.updateHook()
             Result.success()

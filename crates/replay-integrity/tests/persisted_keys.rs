@@ -95,3 +95,44 @@ fn a_chain_is_unusable_for_its_problems_unless_the_clock_is_behind() {
     assert!(PersistedKey::is_unusable(&[early.clone(), revoked]));
     assert!(PersistedKey::is_unusable(&[early, ChainProblem::UntrustedRoot { subject: String::new() }]));
 }
+
+#[test]
+fn a_data_input_reads_the_encoding_of_a_java_data_output_stream() {
+    use replay_integrity::DataInput;
+    // java.io.DataOutput: big-endian integers; writeUTF writes a 16-bit length and modified UTF-8.
+    let mut bytes = Vec::new();
+    bytes.push(0x7f);
+    bytes.extend_from_slice(&0xfffeu16.to_be_bytes());
+    bytes.extend_from_slice(&(-2i32).to_be_bytes());
+    bytes.extend_from_slice(&(-3i64).to_be_bytes());
+    bytes.extend_from_slice(&[0x00, 0x03, b'k', 0xc3, 0xa9]); // "ké"
+    let mut input = DataInput::new(&bytes);
+    assert_eq!(input.byte(), Some(0x7f));
+    assert_eq!(input.unsigned_short(), Some(0xfffe));
+    assert_eq!(input.int(), Some(-2));
+    assert_eq!(input.long(), Some(-3));
+    assert_eq!(input.utf(), Some(("ké".to_string(), true)));
+    assert!(input.remaining().is_empty());
+    // Past the end, nothing is read and the position stays.
+    assert_eq!(input.byte(), None);
+    let mut short = DataInput::new(&[0x00, 0x00, 0x01]);
+    assert_eq!(short.int(), None);
+    assert_eq!(short.remaining(), [0x00, 0x00, 0x01]);
+    // A length larger than the input reads nothing.
+    assert_eq!(DataInput::new(&[0x00, 0x05, b'a']).utf(), None);
+    // `bounded` refuses a negative count and one above its limit.
+    assert_eq!(DataInput::new(&(-1i32).to_be_bytes()).bounded(10), None);
+    assert_eq!(DataInput::new(&11i32.to_be_bytes()).bounded(10), None);
+    assert_eq!(DataInput::new(&10i32.to_be_bytes()).bounded(10), Some(10));
+}
+
+#[test]
+fn modified_utf8_that_is_not_utf8_is_not_read_exactly() {
+    use replay_integrity::DataInput;
+    // NUL is C0 80 in modified UTF-8, and a character outside the BMP is a pair of encoded
+    // surrogates; neither is valid UTF-8, so the text is not the string Java wrote.
+    assert_eq!(DataInput::new(&[0x00, 0x02, 0xc0, 0x80]).utf().map(|(_, exact)| exact), Some(false));
+    assert_eq!(DataInput::new(&[0x00, 0x06, 0xed, 0xa0, 0xbd, 0xed, 0xb8, 0x80]).utf().map(|(_, exact)| exact), Some(false));
+    // A four-byte sequence is valid UTF-8 that writeUTF never writes.
+    assert_eq!(DataInput::new(&[0x00, 0x04, 0xf0, 0x9f, 0x98, 0x80]).utf().map(|(_, exact)| exact), Some(false));
+}
