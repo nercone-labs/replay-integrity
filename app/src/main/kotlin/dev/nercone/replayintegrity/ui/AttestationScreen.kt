@@ -36,7 +36,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.nercone.replayintegrity.R
 import dev.nercone.replayintegrity.Replay
-import dev.nercone.replayintegrity.config.Settings
 import dev.nercone.replayintegrity.engine.Component
 import dev.nercone.replayintegrity.engine.FingerprintReport
 import dev.nercone.replayintegrity.engine.InstalledFile
@@ -46,6 +45,7 @@ import dev.nercone.replayintegrity.engine.KeyboxVerdict
 import dev.nercone.replayintegrity.engine.ProvisioningInformation
 import dev.nercone.replayintegrity.engine.Module
 import dev.nercone.replayintegrity.engine.OutdatedKey
+import dev.nercone.replayintegrity.engine.Preferences
 import dev.nercone.replayintegrity.engine.OutdatedReason
 import dev.nercone.replayintegrity.engine.Problem
 import dev.nercone.replayintegrity.engine.SpoofFlag
@@ -63,7 +63,7 @@ object AttestationScreen {
     @Composable
     fun Content(data: ScreenData, model: AppViewModel) {
         val state = data.state
-        val settings = data.settings
+        val preferences = data.preferences
         val idle = state.idle
         val keyboxPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(model::inspectKeybox) }
         val fingerprintPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(model::inspectFingerprint) }
@@ -89,15 +89,15 @@ object AttestationScreen {
                 item(key = "empty") { Widgets.Notice(Widgets.Tone.INFORMATION, stringResource(R.string.no_status_title), stringResource(R.string.no_status_text)) }
             }
             item(key = "keybox") {
-                Keybox(status?.keybox, status?.keyboxInstalled, settings, idle, onImport = { pick { keyboxPicker.launch(KEYBOX_TYPES) } })
+                Keybox(status?.keybox, status?.keyboxInstalled, preferences.keybox.automatic, idle, onImport = { pick { keyboxPicker.launch(KEYBOX_TYPES) } })
             }
             if (status != null && status.outdatedKeys.isNotEmpty()) {
                 item(key = "outdated") { OutdatedKeys(status.outdatedKeys, idle, model::removeKey) }
             }
             item(key = "fingerprint") {
-                Fingerprint(status?.fingerprint, status?.fingerprintInstalled, settings, idle, onImport = { pick { fingerprintPicker.launch(FINGERPRINT_TYPES) } })
+                Fingerprint(status?.fingerprint, status?.fingerprintInstalled, preferences.fingerprint.automatic, idle, onImport = { pick { fingerprintPicker.launch(FINGERPRINT_TYPES) } })
             }
-            item(key = "spoof") { Spoof(status, settings, model) }
+            item(key = "spoof") { Spoof(status, preferences, data.editable, model) }
             item(key = "modules") {
                 Modules(status, idle, onDisableConflicts = model::disableConflicts) { component ->
                     module = component
@@ -155,8 +155,8 @@ object AttestationScreen {
     }
 
     @Composable
-    fun Keybox(keybox: KeyboxVerdict?, installed: InstalledFile?, settings: Settings.Values, idle: Boolean, onImport: () -> Unit) {
-        val help = stringResource(if (settings.autoKeybox) R.string.keybox_auto_on else R.string.keybox_auto_off)
+    fun Keybox(keybox: KeyboxVerdict?, installed: InstalledFile?, automatic: Boolean, idle: Boolean, onImport: () -> Unit) {
+        val help = stringResource(if (automatic) R.string.keybox_auto_on else R.string.keybox_auto_off)
         Widgets.Section(stringResource(R.string.section_keybox), help) {
             val count = (keybox?.keys?.size ?: 0) + 2
             if (keybox == null) {
@@ -212,8 +212,8 @@ object AttestationScreen {
     }
 
     @Composable
-    fun Fingerprint(fingerprint: FingerprintReport?, installed: InstalledFile?, settings: Settings.Values, idle: Boolean, onImport: () -> Unit) {
-        val help = stringResource(if (settings.autoFingerprint) R.string.fingerprint_auto_on else R.string.fingerprint_auto_off)
+    fun Fingerprint(fingerprint: FingerprintReport?, installed: InstalledFile?, automatic: Boolean, idle: Boolean, onImport: () -> Unit) {
+        val help = stringResource(if (automatic) R.string.fingerprint_auto_on else R.string.fingerprint_auto_off)
         Widgets.Section(stringResource(R.string.section_fingerprint), help) {
             if (fingerprint == null) {
                 Widgets.Item(0, 2, stringResource(R.string.fingerprint_none), stringResource(R.string.fingerprint_none_help), Icons.Default.Fingerprint)
@@ -241,13 +241,14 @@ object AttestationScreen {
      * module reads now. A flag that another script changed is marked.
      */
     @Composable
-    fun Spoof(status: StatusReport?, settings: Settings.Values, model: AppViewModel) {
+    fun Spoof(status: StatusReport?, preferences: Preferences, editable: Boolean, model: AppViewModel) {
+        val overrides = preferences.settings.overrides()
         val applied = status?.appliedSpoof().orEmpty()
         val live = status?.integrity?.spoofFlags().orEmpty()
         val count = SpoofFlag.ALL.size + if (status?.securityPatch != null) 1 else 0
         Widgets.Section(stringResource(R.string.section_spoof), stringResource(R.string.spoof_help)) {
             SpoofFlag.ALL.forEachIndexed { index, key ->
-                val choice: Boolean? = settings.spoofOverrides[key]
+                val choice: Boolean? = overrides[key]
                 val drifted = live[key] != null && applied[key] != null && live[key] != applied[key]
                 Widgets.ChoiceItem(
                     index, count,
@@ -257,6 +258,7 @@ object AttestationScreen {
                     describe = { option -> spoofChoice(option) },
                     onSelect = { model.setSpoof(key, it) },
                     icon = Icons.Default.Tune,
+                    enabled = editable,
                     supporting = listOfNotNull(
                         spoofChoice(choice),
                         applied[key]?.let { stringResource(R.string.spoof_value_applied, onOff(it)) },

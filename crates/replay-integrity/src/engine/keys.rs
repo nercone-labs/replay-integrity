@@ -4,7 +4,7 @@ use android::{DeviceKeystore, KeyDeletion, PackageList};
 use attestation::{StatusList, TrustAnchors};
 
 use crate::{
-    ApplyLock, Clock, Component, Engine, Files, Flavor, KeyCategory, KeyRemovalSettings, OutdatedKey, OutdatedReason, PersistedKey, ReplayError, TargetList,
+    ApplyLock, Clock, Component, Engine, Flavor, Journal, KeyCategory, KeyRemovalSettings, OutdatedKey, OutdatedReason, PersistedKey, ReplayError, TargetList,
 };
 
 impl Engine {
@@ -255,6 +255,12 @@ impl Engine {
     /// device's key back, which is worse than a chain from an older keybox that may still be
     /// valid.
     fn delete_through_keystore(&mut self, keystore: &DeviceKeystore, key: &PersistedKey, name: &str) -> bool {
+        // The keystore deletes the file with the key; a copy is kept first, so that removing the
+        // engine can put it back. The keys of the device's keystore cannot be restored.
+        if let Err(error) = Journal::before_removal(&self.store, &key.path) {
+            self.log.warning(format!("kept a stale persisted key of {name} for a later repair: it cannot be backed up: {error}"));
+            return false;
+        }
         let mut deleted = 0;
         let mut cleared = false;
         while deleted < self.stale_key_deletions {
@@ -301,7 +307,7 @@ impl Engine {
     /// system that turned read-only) does not stop the repair of the others, nor the rest of
     /// `apply`; the next `apply` tries again.
     fn remove_key_file(&mut self, path: &Path, name: &str) -> bool {
-        match Files::remove(path) {
+        match Journal::remove(&self.store, path) {
             Ok(_) => true,
             Err(error) => {
                 self.log.warning(format!("kept a stale persisted key of {name} for a later repair: its file cannot be removed: {error}"));

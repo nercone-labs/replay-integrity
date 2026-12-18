@@ -153,26 +153,6 @@ class EngineModelsTest {
     }
 
     @Test
-    fun keyboxPoliciesAreTheEnginesArguments() {
-        assertEquals(listOf("--policy", "replace"), KeyboxPolicy.Replace.arguments())
-        assertEquals(listOf("--policy", "no-downgrade"), KeyboxPolicy.NoDowngrade.arguments())
-        assertEquals(listOf("--policy", "when-needed", "--expiry-margin", "48"), KeyboxPolicy.WhenNeeded(48).arguments())
-    }
-
-    @Test
-    fun settingsCompareRegardlessOfOrder() {
-        val one = EngineSettings(extraPackages = listOf("a.b", "c.d"), spoofOverrides = listOf(EngineSettings.override("spoofBuild", true), EngineSettings.override("spoofProps", false)))
-        val other = EngineSettings(extraPackages = listOf("c.d", "a.b"), spoofOverrides = listOf(EngineSettings.override("spoofProps", false), EngineSettings.override("spoofBuild", true)))
-        assertTrue(one.sameAs(other))
-        assertFalse(one.sameAs(other.copy(targetMode = TargetMode.GENERATE)))
-        assertFalse(one.sameAs(other.copy(playTargetMode = TargetMode.AUTO)))
-        assertFalse(one.sameAs(other.copy(spoofOverrides = listOf(EngineSettings.override("spoofBuild", false)))))
-        assertFalse(one.sameAs(other.copy(targetScope = TargetScope.PLAY)))
-        assertFalse(one.sameAs(other.copy(keyRemoval = KeyRemovalSettings(play = KeyRemoval.WHEN_REPLACED))))
-        assertFalse(one.sameAs(other.copy(endBackgroundApplications = true)))
-    }
-
-    @Test
     fun anApplyReportAndAnErrorDecode() {
         val response = json.decodeFromString(
             EngineResponse.serializer(),
@@ -228,5 +208,39 @@ class EngineModelsTest {
         assertFalse("a factory key never carries it", keybox(ec.copy(factory = true)).lacksProvisioning)
         assertTrue("an RSA key's does not count", keybox(ec, KeyVerdict(KeyboxVerdict.RSA, provisioning = information)).lacksProvisioning)
         assertFalse("a keybox that cannot reach STRONG is warned of otherwise", keybox(ec.copy(problems = listOf(Problem(kotlinx.serialization.json.buildJsonObject { put("kind", JsonPrimitive("keyMismatch")) })))).lacksProvisioning)
+    }
+
+    /** The default preferences, as `replay-integrity preferences show` prints them on a fresh store. */
+    val enginePreferences = """{"bootHook":true,"fingerprint":{"automatic":true,"url":"https://raw.githubusercontent.com/Vagelis1608/get_the_canary_miner/main/devices/bluejay.pif.prop"},"keybox":{"automatic":true,"expiryMarginHours":48,"replacement":"whenNeeded","sources":[{"format":"index","lenient":true,"url":"https://evoker.qzz.io/keys.json"},{"format":"auto","lenient":true,"url":"https://evoker.qzz.io/key"}]},"licensedPackages":[],"notifyFailures":true,"refresh":{"hours":6,"unmetered":false},"repairAfterBoot":true,"restartOnChange":true,"settings":{"endBackgroundApplications":false,"excludedPackages":[],"extraPackages":[],"keyRemoval":{"applications":"never","integrity":"whenReplaced","integrityPatch":true,"play":"never"},"playTargetMode":"generate","spoofOverrides":[],"targetMode":"auto","targetScope":"allApplications"},"version":1,"watchPackages":true}"""
+
+    @Test
+    fun theDefaultPreferencesAreTheEngines() {
+        // Equal both ways, so that a change of one preference patches that one alone.
+        assertEquals(Preferences(), json.decodeFromString(Preferences.serializer(), enginePreferences))
+        assertEquals(json.parseToJsonElement(enginePreferences), json.encodeToJsonElement(Preferences.serializer(), Preferences()))
+    }
+
+    @Test
+    fun aChangeOfOnePreferencePatchesItAlone() {
+        val before = Preferences()
+        val after = before.copy(keybox = before.keybox.copy(automatic = false), settings = before.settings.copy(extraPackages = listOf("a.b")))
+        val patch = JSONMergePatch.diff(json.encodeToJsonElement(Preferences.serializer(), before), json.encodeToJsonElement(Preferences.serializer(), after))
+        assertEquals(json.parseToJsonElement("""{"keybox":{"automatic":false},"settings":{"extraPackages":["a.b"]}}"""), patch)
+    }
+
+    @Test
+    fun theReportsOfTheNewCommandsDecode() {
+        val scheduled = json.decodeFromString(ScheduledRefresh.serializer(), """{"outcome":"notDue","dueAt":1700000000}""")
+        assertEquals(ScheduledRefresh.NOT_DUE, scheduled.outcome)
+        assertEquals(1700000000L, scheduled.dueAt)
+        val refreshed = json.decodeFromString(ScheduledRefresh.serializer(), """{"outcome":"refreshed","report":{"apply":{"targets":3},"problems":["keybox: offline"]}}""")
+        assertEquals(listOf("keybox: offline"), refreshed.report?.problems)
+        val report = json.decodeFromString(PreferencesReport.serializer(), """{"preferences":$enginePreferences,"protection":"balanced","pending":true,"hook":null}""")
+        assertEquals(Protection.BALANCED, report.protection)
+        assertEquals(true, report.pending)
+        val status = json.decodeFromString(StatusReport.serializer(), """{"setUp":true,"lastRefresh":{"at":5,"problems":[]},"refreshDueAt":10,"protection":null}""")
+        assertEquals(true, status.setUp)
+        assertEquals(RefreshRecord(5), status.lastRefresh)
+        assertEquals(10L, status.refreshDueAt)
     }
 }

@@ -1,5 +1,5 @@
 use crate::{
-    ApplyLock, Clock, Component, Engine, Files, Fingerprint, FingerprintReport, InstallReport, InstalledFile, KeystoreConfig, Log, Module, PatchDate,
+    ApplyLock, Clock, Component, Engine, Files, Fingerprint, FingerprintReport, InstallReport, InstalledFile, Journal, KeystoreConfig, Log, Module, PatchDate,
     ReplayError, Settings, SpoofFlags, Store,
 };
 
@@ -84,16 +84,16 @@ impl Engine {
             paths.push(module.next_directory(&self.layout).join(KeystoreConfig::CUSTOM_PIF));
         }
         for path in paths {
-            Files::write_if_changed(&path, contents.as_bytes(), KeystoreConfig::CONFIG_MODE)?;
+            Journal::write(&self.store, &path, contents.as_bytes(), KeystoreConfig::CONFIG_MODE)?;
         }
         Ok(true)
     }
 
     /// Writes `security_patch.txt` for `patch`, where it differs.
     pub fn write_security_patch(&mut self, patch: PatchDate) -> Result<(), ReplayError> {
-        Files::create_directory(&self.layout.tricky_store(), KeystoreConfig::DIRECTORY_MODE)?;
+        Journal::create_directory(&self.store, &self.layout.tricky_store(), KeystoreConfig::DIRECTORY_MODE)?;
         let contents = KeystoreConfig::security_patch_contents(patch);
-        Files::write_if_changed(&self.config.security_patch(), contents.as_bytes(), KeystoreConfig::CONFIG_MODE).map(|_| ())
+        Journal::write(&self.store, &self.config.security_patch(), contents.as_bytes(), KeystoreConfig::CONFIG_MODE).map(|_| ())
     }
 
     /// The patch that `security_patch.txt` sets for every application, when the file is in the

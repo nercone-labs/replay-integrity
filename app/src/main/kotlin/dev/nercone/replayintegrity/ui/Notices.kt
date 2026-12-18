@@ -53,7 +53,7 @@ object Notices {
     @Composable
     fun describe(outcome: Outcome): Triple<Widgets.Tone, String, String?> = when (outcome) {
         is Outcome.Refreshed -> {
-            val refreshed = outcome.refreshed
+            val refreshed = outcome.report
             val lines = buildList {
                 refreshed.keybox?.let { add(stringResource(if (it.changed) R.string.outcome_keybox_new else R.string.outcome_keybox_same)) }
                 refreshed.fingerprint?.let { add(stringResource(if (it.changed) R.string.outcome_fingerprint_new else R.string.outcome_fingerprint_same)) }
@@ -67,11 +67,11 @@ object Notices {
                 lines.joinToString("\n"),
             )
         }
-        is Outcome.Repaired -> Triple(Widgets.Tone.INFORMATION, stringResource(R.string.outcome_repaired), applySummary(outcome.repaired.apply, outcome.repaired.restarted))
+        is Outcome.Repaired -> Triple(Widgets.Tone.INFORMATION, stringResource(R.string.outcome_repaired), applySummary(outcome.report.apply, outcome.report.restarted))
         is Outcome.Installed -> Triple(
             Widgets.Tone.INFORMATION,
             stringResource(R.string.outcome_installed),
-            stringResource(R.string.outcome_installed_text) + "\n" + applySummary(outcome.repaired.apply, outcome.repaired.restarted),
+            stringResource(R.string.outcome_installed_text) + "\n" + applySummary(outcome.report.apply, outcome.report.restarted),
         )
         is Outcome.Restarted -> Triple(
             if (outcome.restarted) Widgets.Tone.INFORMATION else Widgets.Tone.WARNING,
@@ -90,6 +90,7 @@ object Notices {
             stringResource(if (outcome.report.kept == 0) R.string.outcome_key_removed_text else R.string.outcome_key_kept_text),
         )
         is Outcome.Failed -> Triple(Widgets.Tone.ERROR, stringResource(R.string.outcome_failed), outcome.text)
+        Outcome.Uninstalled -> Triple(Widgets.Tone.INFORMATION, stringResource(R.string.outcome_uninstalled), stringResource(R.string.outcome_uninstalled_text))
     }
 
     @Composable

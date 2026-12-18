@@ -1,7 +1,7 @@
 use android::{ActivityManager, PackageList, ProcessTable};
 use serde::Serialize;
 
-use crate::{ApplyLock, BootHook, Engine, KeystoreDaemon, Layout, Log, ReplayError, Settings, Target};
+use crate::{ApplyLock, Daemon, Engine, KeystoreDaemon, Layout, Log, ReplayError, Settings, Target};
 
 /// How `apply` runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,8 +45,10 @@ pub struct ApplyReport {
 pub enum BootReport {
     /// The configuration was applied.
     Applied { report: ApplyReport },
-    /// The application is uninstalled: the boot hook removed itself and nothing was applied.
-    Uninstalled,
+    /// The application seems to be uninstalled: nothing was applied, and `cleanup` (the process
+    /// ID of `replay-integrity cleanup`) restores the device once the system has started and the
+    /// package manager confirms it.
+    Uninstalled { cleanup: u32 },
 }
 
 impl Engine {
@@ -152,16 +154,18 @@ impl Engine {
 
     /// Runs at boot from the boot hook: applies the saved settings in `ApplyMode::EarlyBoot`, and
     /// records the boot under the same lock, so that a command that runs meanwhile never loses
-    /// its change of the state. When `package` (the application) is uninstalled, the hook
-    /// removes itself instead, so that nothing of the application keeps running at boot.
-    /// `package` must be a package name (`Engine::require_package_name`).
+    /// its change of the state. When `package` (the application) seems to be uninstalled,
+    /// nothing is applied, and a process of its own (`cleanup`) restores the device once the
+    /// package manager can confirm it. `package` must be a package name
+    /// (`Engine::require_package_name`).
     pub fn boot(&mut self, package: &str) -> Result<BootReport, ReplayError> {
         Engine::require_package_name(package)?;
         Engine::require_root()?;
         if !Engine::is_package_present(&self.layout, package) {
-            self.log.warning(format!("{package} seems to be uninstalled; the boot hook removes itself"));
-            BootHook::remove(&self.layout)?;
-            return Ok(BootReport::Uninstalled);
+            self.log.warning(format!("{package} seems to be uninstalled; nothing is applied"));
+            let root = self.layout.root.to_string_lossy().into_owned();
+            let arguments = [Engine::CLEANUP_COMMAND, "--package", package, "--root", &root].map(str::to_string);
+            return Ok(BootReport::Uninstalled { cleanup: Daemon::spawn(&arguments)? });
         }
         let lock = self.store.lock_apply()?;
         let settings = self.store.settings()?;

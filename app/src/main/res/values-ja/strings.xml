@@ -298,14 +298,16 @@
     <string name="settings_about">情報</string>
     <string name="settings_version">バージョン %1$s、エンジン %2$s</string>
     <string name="settings_store_title">エンジンの保存先</string>
-    <string name="settings_store">エンジンは状態、適用した設定、インストールしたフィンガープリント、直前のキーボックス、ブートフックが実行する自身のコピーを %1$s に保存します。</string>
+    <string name="settings_store">エンジンは設定、状態、適用した設定、インストールしたフィンガープリント、直前のキーボックス、ブートフックが実行する自身のコピー、そしてエンジン外で変更したすべてのファイルのコピーを %1$s に保存します。</string>
     <string name="settings_capabilities">root の権限</string>
     <string name="settings_capabilities_ok">エンジンに必要な権限がすべてそろっています</string>
     <string name="settings_source_title">ソースコード</string>
     <string name="settings_credits">クレジット</string>
     <string name="settings_credits_short">TEESimulator-RS、Play Integrity Fork、AlwaysStrong</string>
     <string name="settings_credits_text">Replay Integrity は TEESimulator-RS(Enginex0、JingMatrix)と Play Integrity Fork(osm0sis、chiteroman)を操作し、AlwaysStrong(Evokerr)のキーボックスとフィンガープリントの取得元を使います。Shizuku と Sui(RikkaApps)に対応しています。</string>
-    <string name="settings_uninstall">Replay Integrity をアンインストールすると、次回起動時にブートフックが自身を削除します。モジュールのファイル(keybox.xml、target.txt、security_patch.txt、custom.pif.prop)は残るため、モジュールは引き続き動作します。</string>
+    <string name="settings_licenses">ライセンス</string>
+    <string name="settings_licenses_short">BoringSSL、boring、boring-sys</string>
+    <string name="settings_uninstall">ここから Replay Integrity をアンインストールすると、システムがアプリを削除する前に、エンジンが変更したすべてのファイル(keybox.xml、target.txt、security_patch.txt、custom.pif.prop、削除した永続化鍵、インストールまたは置き換えたモジュール)を元に戻し、自身のファイルとブートフックを削除します。その後に他者が変更したファイルはそのまま残します。他の方法でアンインストールした場合は、パッケージ監視がすぐに、または次回の起動時に同じことを行います。ブートフックがなくても同じです(エンジンがファイルを保持している間は、そのための掃除用スクリプトが置かれます)。端末のセキュアハードウェアが削除した鍵は再び使えるようにはなりません。</string>
     <string name="operation_preparing">起動しています…</string>
     <string name="operation_checking">確認しています…</string>
     <string name="operation_refreshing">更新しています…</string>
@@ -314,11 +316,9 @@
     <string name="operation_inspecting">ファイルを検査しています…</string>
     <string name="operation_installing">インストールしています…</string>
     <string name="operation_installing_module">モジュールをインストールしています…</string>
-    <string name="operation_configuring_boot">ブートフックを設定しています…</string>
     <string name="operation_disabling_conflicts">競合するモジュールを無効にしています…</string>
     <string name="boot_failed">起動後の修復に失敗しました:%1$s</string>
     <string name="refresh_failed">定期更新に失敗しました:\n%1$s</string>
-    <string name="settings_unreadable">設定を読み取れなかったため、初期値を使用しています。保存されたドキュメントは復元できるよう残してあり、設定を変更すると読み取れるドキュメントが保存されます。</string>
     <plurals name="summary_targets">
         <item quantity="other">target.txt には %1$d 個のパッケージ。</item>
     </plurals>
@@ -387,7 +387,7 @@
     <string name="outdated_kept">設定により残しています</string>
     <string name="outdated_remove">削除</string>
     <string name="outdated_remove_title">%1$s を削除しますか?</string>
-    <string name="outdated_remove_text">この鍵で設定したものが失われます。Google ウォレットのカード、パスキー、アプリの登録情報は設定し直しが必要です。アプリは現在のキーボックスで新しい鍵を作ります。</string>
+    <string name="outdated_remove_text">この鍵で設定したものが失われます。Google ウォレットのカード、パスキー、アプリの登録情報は設定し直しが必要です。アプリは現在のキーボックスで新しい鍵を作ります。この操作は元に戻せません。Replay Integrity をアンインストールすると鍵のファイルのコピーは戻りますが、端末のセキュアハードウェアが削除した鍵は再び使えるようにはなりません。</string>
     <string name="outdated_remove_integrity_text">Play ストアが現在のキーボックスでこの鍵を作り直します。ユーザーのデータは持っていません。</string>
     <string name="operation_removing_key">鍵を削除しています…</string>
     <string name="outcome_key_removed">鍵を削除しました</string>
@@ -416,7 +416,7 @@
     <string name="settings_applying_boot_hook">起動時に修復</string>
     <string name="settings_applying_no_boot_hook">ブートフックなし</string>
     <string name="protection_custom_short">カスタム</string>
-    <string name="settings_about_short">バージョン、エンジンの保存場所、クレジット</string>
+    <string name="settings_about_short">バージョン、エンジンの保存場所、クレジット、アンインストール</string>
     <string name="settings_schedule">スケジュール</string>
     <string name="keybox_source_lenient">寛容モード</string>
     <string name="keybox_source_add">キーボックスの取得元を追加</string>
@@ -470,4 +470,12 @@
     <plurals name="licensing_unconfirmed">
         <item quantity="other">%1$d 個の適用先アプリが Google Play 以外からインストールされています: %2$s。Google アカウントで所有していない場合、BASIC と STRONG は通らず DEVICE だけになります。</item>
     </plurals>
+    <string name="uninstall">アンインストール</string>
+    <string name="uninstall_help">デバイスを Replay Integrity を使う前の状態に戻してから、アンインストールします</string>
+    <string name="uninstall_title">Replay Integrity をアンインストールしますか？</string>
+    <string name="uninstall_text">Replay Integrity が変更したすべてのファイルを元に戻し、インストールしたモジュールは次回の再起動で削除され、設定、インストールしたキーボックスとフィンガープリント、ブートフックを削除します。端末のセキュアハードウェアが削除した鍵は再び使えるようにはなりません。この操作は元に戻せません。その後、システムがアプリのアンインストールを確認します。</string>
+    <string name="uninstall_confirm">元に戻してアンインストール</string>
+    <string name="operation_uninstalling">デバイスを元に戻しています</string>
+    <string name="outcome_uninstalled">デバイスを元に戻しました</string>
+    <string name="outcome_uninstalled_text">Replay Integrity による変更をすべて元に戻しました。アプリを残す場合は、初回起動時の状態から始まります。</string>
 </resources>

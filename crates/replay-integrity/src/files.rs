@@ -89,6 +89,29 @@ impl Files {
         Ok(file)
     }
 
+    /// Takes an exclusive lock on `path` as `lock` does, without waiting: `None` while another
+    /// process holds it.
+    pub fn try_lock(path: &Path, mode: u32) -> Result<Option<File>, ReplayError> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(mode)
+            .open(path)
+            .map_err(|error| ReplayError::io_at("open", path, error))?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        loop {
+            match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => break,
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(rustix::io::Errno::WOULDBLOCK) => return Ok(None),
+                Err(error) => return Err(ReplayError::io_at("lock", path, error.into())),
+            }
+        }
+        Ok(Some(file))
+    }
+
     /// Writes `bytes` to `path` as `write_atomic` does, unless `path` already holds exactly
     /// `bytes`. Programs that watch the file (TEESimulator-RS reloads `target.txt` and
     /// `security_patch.txt` when they are written) then see a write only when something changed.

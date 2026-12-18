@@ -3,11 +3,11 @@ use serde::Serialize;
 
 use crate::{
     BootHook, Component, ComponentState, Conflicts, DaemonState, Engine, Files, Fingerprint, FingerprintReport, InstalledFile, KeyboxVerdict, KeystoreDaemon,
-    Module, OutdatedKey, ReplayError, RootManager, Settings, TargetList, Zygisk,
+    Module, OutdatedKey, Preferences, Protection, RefreshRecord, ReplayError, RootManager, Settings, TargetList, Zygisk,
 };
 
 /// The whole state of the device, for the application.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusReport {
     pub engine_version: String,
@@ -44,6 +44,20 @@ pub struct StatusReport {
     pub booted_at: Option<u64>,
     /// The settings `apply` saved, which the boot hook applies.
     pub settings: Settings,
+    /// What the user chose (`Preferences`); its settings take effect at the next apply.
+    pub preferences: Preferences,
+    /// The protection the settings of `preferences` match, if any.
+    pub protection: Option<Protection>,
+    /// Whether the settings of `preferences` differ from the applied `settings`; never before
+    /// the device is set up (`Engine::is_pending`).
+    pub pending: bool,
+    /// Whether a refresh or a repair has set the device up.
+    pub set_up: bool,
+    /// Whether a file was installed and the keystore daemon not restarted since.
+    pub restart_pending: bool,
+    pub last_refresh: Option<RefreshRecord>,
+    /// When the next scheduled refresh is due (`Engine::refresh_due_at`).
+    pub refresh_due_at: Option<u64>,
     /// The capabilities in `Engine::CAPABILITIES` that the engine lacks: when not empty, the
     /// root manager restricts root, and commands that change the system refuse to run.
     pub missing_capabilities: Vec<String>,
@@ -94,6 +108,10 @@ impl Engine {
             self.log.warning(format!("the saved settings cannot be read: {error}"));
             Settings::default()
         });
+        let preferences = self.store.preferences().unwrap_or_else(|error| {
+            self.log.warning(format!("the preferences cannot be read: {error}"));
+            Preferences::default()
+        });
         let outdated_keys = match self.outdated_keys(&settings.key_removal, status.as_ref()) {
             Ok(keys) => keys,
             Err(error) => {
@@ -108,7 +126,10 @@ impl Engine {
             && keybox.as_ref().is_some_and(KeyboxVerdict::is_strong_capable)
             && fingerprint.as_ref().is_some_and(|report| report.problems.is_empty())
             && zygisk.as_ref().is_some_and(Zygisk::available);
+        let refresh_due_at = Engine::refresh_due_at(&preferences, &state);
+        let pending = state.set_up && preferences.settings != settings;
         Ok(StatusReport {
+            refresh_due_at,
             engine_version: env!("CARGO_PKG_VERSION").to_string(),
             first_api_level: Engine::first_api_level(),
             root_managers,
@@ -129,7 +150,13 @@ impl Engine {
             boot_hook,
             applied_at: state.applied_at,
             booted_at: state.booted_at,
+            protection: preferences.protection(),
+            pending,
+            set_up: state.set_up,
+            restart_pending: state.restart_pending,
+            last_refresh: state.last_refresh.clone(),
             settings,
+            preferences,
             missing_capabilities,
             strong_ready,
         })

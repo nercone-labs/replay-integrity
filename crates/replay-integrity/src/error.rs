@@ -23,6 +23,11 @@ pub enum ReplayError {
     Refused(String),
     /// The engine runs as root, but without these capabilities: the root manager restricts root.
     Restricted(Vec<Capability>),
+    /// A download failed: what was downloaded, and why.
+    Network {
+        what: String,
+        source: https::HTTPError,
+    },
 }
 
 impl ReplayError {
@@ -48,6 +53,7 @@ impl ReplayError {
             ReplayError::Command(_) => "command",
             ReplayError::Refused(_) => "refused",
             ReplayError::Restricted(_) => "restricted",
+            ReplayError::Network { .. } => "network",
         }
     }
 }
@@ -65,6 +71,7 @@ impl fmt::Display for ReplayError {
                 let names: Vec<String> = missing.iter().map(Capability::to_string).collect();
                 write!(formatter, "the engine runs as root, but without {}: the root manager restricts root for this application", names.join(", "))
             }
+            ReplayError::Network { what, source } => write!(formatter, "cannot download {what}: {source}"),
         }
     }
 }

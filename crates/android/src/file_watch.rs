@@ -60,6 +60,42 @@ impl FileWatch {
         }
     }
 
+    /// Blocks until the file changes or `timeout` has passed, and returns whether it changed.
+    /// As `wait`, a lost event counts as a change, and a removed or moved directory is an error
+    /// of kind `NotFound`. Used by a process that also has work at a time of its own.
+    pub fn wait_for(&mut self, timeout: std::time::Duration) -> io::Result<bool> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return self.read(false);
+            }
+            if self.readable(remaining)? && self.read(false)? {
+                return Ok(true);
+            }
+        }
+    }
+
+    /// Waits up to `timeout` for events to read, and returns whether there are.
+    fn readable(&self, timeout: std::time::Duration) -> io::Result<bool> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            use rustix::event::{PollFd, PollFlags, Timespec, poll};
+            let timeout = Timespec { tv_sec: timeout.as_secs().min(i64::MAX as u64) as i64, tv_nsec: i64::from(timeout.subsec_nanos()) };
+            let mut descriptors = [PollFd::new(&self.descriptor, PollFlags::IN)];
+            match poll(&mut descriptors, Some(&timeout)) {
+                Ok(count) => Ok(count > 0),
+                Err(rustix::io::Errno::INTR) => Ok(false),
+                Err(error) => Err(error.into()),
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let _ = timeout;
+            Err(io::Error::new(io::ErrorKind::Unsupported, "file watches require Linux"))
+        }
+    }
+
     /// Reads the events that are pending without blocking, and returns whether the file
     /// changed. Used after a change to absorb the further events of the same change.
     pub fn take_pending(&mut self) -> io::Result<bool> {

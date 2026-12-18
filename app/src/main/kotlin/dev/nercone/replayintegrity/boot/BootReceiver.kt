@@ -29,7 +29,7 @@ class BootReceiver : BroadcastReceiver() {
     fun booted(context: Context) {
         val settings = settingsOf(context)
         RefreshWorker.schedule(context, settings, replace = false)
-        if (!settings.repairAfterBoot || !settings.applied) return
+        if (!settings.repairAfterBoot || !settings.setUp) return
         val request = OneTimeWorkRequestBuilder<RepairWorker>()
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .build()

@@ -4,16 +4,16 @@ import android.text.format.DateUtils
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import dev.nercone.replayintegrity.R
-import dev.nercone.replayintegrity.config.Protection
-import dev.nercone.replayintegrity.config.Settings
 import dev.nercone.replayintegrity.engine.Component
 import dev.nercone.replayintegrity.engine.KeyCategory
 import dev.nercone.replayintegrity.engine.KeyRemoval
+import dev.nercone.replayintegrity.engine.KeyboxFormat
+import dev.nercone.replayintegrity.engine.KeyboxReplacement
 import dev.nercone.replayintegrity.engine.Problem
+import dev.nercone.replayintegrity.engine.Protection
 import dev.nercone.replayintegrity.engine.RootManager
 import dev.nercone.replayintegrity.engine.TargetMode
 import dev.nercone.replayintegrity.engine.TargetScope
-import dev.nercone.replayintegrity.net.KeyboxFormat
 import java.text.DateFormat
 import java.util.Date
 
@@ -78,18 +78,18 @@ object Labels {
     )
 
     @Composable
-    fun keyboxReplacement(replacement: Settings.KeyboxReplacement): String = stringResource(
+    fun keyboxReplacement(replacement: KeyboxReplacement): String = stringResource(
         when (replacement) {
-            Settings.KeyboxReplacement.WHEN_NEEDED -> R.string.keybox_replacement_when_needed
-            Settings.KeyboxReplacement.NO_DOWNGRADE -> R.string.keybox_replacement_no_downgrade
+            KeyboxReplacement.WHEN_NEEDED -> R.string.keybox_replacement_when_needed
+            KeyboxReplacement.NO_DOWNGRADE -> R.string.keybox_replacement_no_downgrade
         },
     )
 
     @Composable
-    fun keyboxReplacementHelp(replacement: Settings.KeyboxReplacement): String = stringResource(
+    fun keyboxReplacementHelp(replacement: KeyboxReplacement): String = stringResource(
         when (replacement) {
-            Settings.KeyboxReplacement.WHEN_NEEDED -> R.string.settings_keybox_replacement_when_needed_help
-            Settings.KeyboxReplacement.NO_DOWNGRADE -> R.string.settings_keybox_replacement_no_downgrade_help
+            KeyboxReplacement.WHEN_NEEDED -> R.string.settings_keybox_replacement_when_needed_help
+            KeyboxReplacement.NO_DOWNGRADE -> R.string.settings_keybox_replacement_no_downgrade_help
         },
     )
 
@@ -174,9 +174,9 @@ object Labels {
     /** A time in seconds since the Unix epoch, as a local date and time. */
     fun dateTime(seconds: Long): String = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(seconds * 1000))
 
-    /** A time in milliseconds since the Unix epoch, relative to now ("5 minutes ago"). */
-    fun relative(millis: Long): String =
-        DateUtils.getRelativeTimeSpanString(millis, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE).toString()
+    /** A time in seconds since the Unix epoch, relative to now ("5 minutes ago"). */
+    fun relative(seconds: Long): String =
+        DateUtils.getRelativeTimeSpanString(seconds * 1000, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE).toString()
 
     /** The first characters of a hash, enough to tell files apart. */
     fun shortHash(sha256: String): String = sha256.take(12)
@@ -192,9 +192,9 @@ object Labels {
             Operation.INSPECTING -> R.string.operation_inspecting
             Operation.INSTALLING -> R.string.operation_installing
             Operation.INSTALLING_MODULE -> R.string.operation_installing_module
-            Operation.CONFIGURING_BOOT -> R.string.operation_configuring_boot
             Operation.DISABLING_CONFLICTS -> R.string.operation_disabling_conflicts
             Operation.REMOVING_KEY -> R.string.operation_removing_key
+            Operation.UNINSTALLING -> R.string.operation_uninstalling
         },
     )
 }

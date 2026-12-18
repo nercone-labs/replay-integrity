@@ -3,9 +3,12 @@
 Replay Integrity brings Play Integrity to `STRONG` on a rooted device and keeps it there. It does
 not replace the modules that do the work; it drives them: TEESimulator-RS (`tricky_store`), which
 simulates hardware key attestation from a keybox, and PlayIntegrityFork, which spoofs the build that
-Google Play services see. The app downloads and checks a keybox and a Pixel fingerprint, writes the
+Google Play services see. It downloads and checks a keybox and a Pixel fingerprint, writes the
 configuration of both modules, removes the per-app keys that a new keybox leaves outdated, and
 repeats this at every boot and on a schedule.
+
+The work is done by its engine, a program the app runs as root; the app is its interface. Every
+operation of the app can also be run from a root shell: see [The command line](cli.md).
 
 ## Requirements
 
@@ -14,6 +17,8 @@ repeats this at every boot and on a schedule.
 - A **Zygisk** implementation for the build spoof: Magisk's built-in Zygisk, or a standalone
   Zygisk Next, ReZygisk or NeoZygisk (needed on KernelSU and APatch). The checklist says when none
   is present.
+- A network connection for the refreshes. The engine downloads as root; the app needs no network
+  permission.
 - A way to run the engine as root: the root manager's `su`, **Sui**, or **Shizuku started with
   root**. A Shizuku started through wireless debugging or ADB runs as the shell user, which cannot
   write `/data/adb`; the app says so.
@@ -35,7 +40,7 @@ your root manager as usual.
    under **Ways to get root** and what each lacks, with **Grant** for Shizuku.
 2. If the modules are missing, open **Attestation**, tap **Releases** under each module, download
    its zip, and install it with **Install zip**. Reboot afterwards.
-3. Tap **Set up** on the Home screen. The app downloads a keybox and a fingerprint, checks and
+3. Tap **Set up** on the Home screen. The engine downloads a keybox and a fingerprint, checks and
    installs them, writes the target list, the security patch and the spoof flags, restarts the
    keystore (when **Restart the keystore on changes** is on, the default), and installs the boot
    hook. No reboot is needed.
@@ -45,6 +50,18 @@ keybox or a fingerprint work before that and apply the configuration, but they d
 up: no scheduled refresh, no repair after a boot, and no boot hook start until **Set up**, and the
 Home screen keeps saying **Not set up yet**. This way, trying a file or a repair never leaves work
 running in the background that you did not ask for.
+
+## Updating from version 3.1
+
+Version 3.1 and earlier kept the settings in the app. The engine keeps them now, and takes them over
+by itself: the first time the app reaches root after the update (at once after the update, when the
+device was set up or a boot hook was installed, or else when you open the app), it hands the
+settings of the earlier version to the engine and deletes its own copy. Whether the device was set
+up, the boot hook, the last refresh and a restart that was still pending are taken over too. An entry
+this version does not accept (a package name that is not one, an override of a spoof flag it does not
+know, a source that is not HTTPS, a refresh interval or expiry margin that is not one of the choices)
+is left out and named in the engine log; the others are kept. The way the app runs as root (Settings →
+Privilege) is kept from the first start, before anything is handed over.
 
 ## Finding your way
 
@@ -245,9 +262,20 @@ How a key is removed:
 When a repair or **Remove** removes a key and **Restart the keystore on changes** is on, the
 keystore is restarted, because the running daemon may still hold the key.
 
+Before a key is removed, a copy of its file is kept in `/data/adb/replay-integrity/`, and uninstalling
+puts it back. A key of the device's own keystore deleted with it cannot be put back: the secure
+hardware deleted it (see "Uninstalling").
+
 ## Settings
 
 Settings is a list of pages, each with a summary of what it is set to.
+
+The engine keeps the settings (`/data/adb/replay-integrity/preferences.json`), so reading and
+changing them needs root: without it, the pages cannot be changed. A change goes to the engine at
+once and names only what you changed, so a change made meanwhile from a shell is not undone. The
+engine refuses a value it does not accept (a source that is not HTTPS, for example); the app then
+says so and shows the settings as they are. Only the way the app runs as root (**Privilege**) and
+whether it asked for permissions are kept by the app itself.
 
 ### Protection
 
@@ -262,9 +290,27 @@ The protection and the **Outdated keys** settings; see "Protection" above.
 - **Replace before it expires** (with **When needed** only): 48 hours by default, or 72 or 168.
   Every choice is longer than the longest scheduled refresh, so that a refresh comes in time.
 - **Scheduled refresh**: off, or every 3, 6 (default), 12 or 24 hours. It runs only once the device
-  is set up. A refresh that fails is retried up to three times before it is reported.
+  is set up. See "Scheduled refreshes" below.
 - **Only on unmetered networks**: scheduled refreshes wait for Wi-Fi or another unmetered network
   (off by default).
+
+#### Scheduled refreshes
+
+A refresh is due when the interval has nearly passed since the last refresh, scheduled or not (an
+eighth of the interval early: after 5¼ hours with the default of 6), and within an hour after a
+refresh that had problems. The engine decides this, and two things ask it:
+
+- **The app's scheduled work**, which Android runs about once per interval, on a network the setting
+  above allows. A refresh with problems is retried up to three times, then reported with a
+  notification when **Notify failures** is on.
+- **The package watcher** (with **Add new apps at once**), which looks at least once an hour whether a
+  refresh is due, and tries again ten minutes after a refresh that is still due. It runs without the
+  app, so refreshes keep coming while the app is stopped. It cannot tell a metered network from
+  another, so with **Only on unmetered networks** on, it leaves the scheduled refreshes to the app.
+  Its problems go to the engine log, not to a notification.
+
+Whichever comes first refreshes; the other then finds nothing due. A scheduled refresh never runs at
+the same time as another operation: one that finds another running skips its turn.
 
 ### Sources
 
@@ -278,9 +324,17 @@ The protection and the **Outdated keys** settings; see "Protection" above.
 - **Fingerprint URL**: where the `custom.pif.prop` is downloaded from.
 - **Use the default sources**: the keybox and fingerprint sources of AlwaysStrong.
 
-Only HTTPS is accepted. A keybox or fingerprint larger than 1 MiB is refused, as is a container
-inside a keybox download that unpacks to more. Every download is checked by the engine before it is
-installed, and deleted from the app's cache as soon as the engine has read it.
+Only HTTPS is accepted, also for redirects. A keybox or fingerprint larger than 1 MiB is refused, as
+is a container inside a keybox download that unpacks to more; a list of keyboxes may be up to 8 MiB.
+Every download is checked by the engine before it is installed.
+
+The engine downloads, not the app: the app has no permission to use the network at all. The engine
+uses TLS 1.2 or later from BoringSSL and trusts the certificate authorities of the system, minus
+those you turned off in the system's settings. Certificate authorities you added yourself are not
+trusted, so that a certificate installed to inspect traffic cannot intercept a keybox download. A
+download that takes longer than two minutes, redirects included, is given up. Because the downloads
+come from a root process, a firewall that allows or blocks apps by their user ID sees them as root's,
+not as the app's.
 
 ### Applying and boot
 
@@ -298,9 +352,13 @@ installed, and deleted from the app's cache as soon as the engine has read it.
 - **Repair at every boot** (on by default): the boot hook. The root manager runs the engine before
   the keystore daemon starts, which removes stale keys and writes the spoof flags and the security
   patch again with the settings applied last. Turning it off or on removes or installs the hook at
-  once; otherwise it is installed by **Set up** and every **Refresh**.
+  once on a device that is set up; otherwise it is installed by **Set up** and every **Refresh**. Without
+  the boot hook, a cleanup script restores the device when the app is uninstalled without
+  **Uninstall** (see "Uninstalling").
 - **Add new apps at once** (on by default, needs the boot hook): the boot hook also starts the
-  package watcher, which updates the target list when an application is installed or removed.
+  package watcher, which updates the target list when an application is installed or removed, runs
+  the scheduled refreshes when the app does not (see "Scheduled refreshes"), and restores the device
+  at once when the app is uninstalled.
 - **Repair after every boot** (on by default, once the device is set up): once the system has
   started, the app rebuilds the target list and repairs again. The boot hook cannot rebuild the list,
   because the package manager does not run that early, and on a device whose root manager runs no
@@ -329,11 +387,12 @@ notification brings the app forward where it was, rather than opening a second c
 ### About
 
 The version of the app and of the engine, the **Engine store**, the **Root capabilities** the engine
-found, **Credits** and **Source code**.
+found, **Credits**, **Licenses** (of BoringSSL, which the engine includes for its connections),
+**Source code** and **Uninstall** (see "Uninstalling").
 
 ## How a keybox is installed
 
-At each refresh the app downloads the keybox of every source and, from a source that serves a list
+At each refresh the engine downloads the keybox of every source and, from a source that serves a list
 (**Format** **List (keys.json)**, or detected on **Auto**), up to eight keyboxes of the list that
 the mirror does not already mark as revoked, expired or broken. The engine checks every one of them
 against Google's status list and picks the best:
@@ -360,10 +419,14 @@ one:
 
 - **When needed** (the default): only when the installed keybox has no usable EC key, or will not
   have one at the end of the expiry margin: it is missing, revoked, untrusted or about to expire. A
-  working keybox is kept, so the keys made with it stay current. Revocation is seen only with Google's certificate status list. The app downloads it at most
-  once an hour, past Google's edge caches (which otherwise hand out a copy up to a day old); while
-  it cannot be downloaded, a copy up to a week old is used. Without either, a revoked keybox is
-  replaced only once it is about to expire.
+  working keybox is kept, so the keys made with it stay current. Revocation is seen only with
+  Google's certificate status list. A refresh downloads it when the copy the engine keeps is more
+  than an hour old, past Google's edge caches (which otherwise hand out a copy up to a day old), and
+  keeps the new copy only when it is a valid status list. While it cannot be downloaded, the copy
+  kept is used, however old, with a warning in the log; it may miss later revocations, which only
+  keeps keyboxes and keys. Without any copy, revocation is not checked, the Attestation screen says
+  so, and a revoked keybox is replaced only once it is about to expire. Repairs, the boot hook,
+  importing a file and reading the device use the copy kept and download nothing.
 - **Whenever not worse**: whenever the downloaded keybox is not worse than the installed one, before
   the installed one can leak and be revoked. Every change outdates the keys made with the old one.
 
@@ -409,12 +472,14 @@ Once the device is set up, Replay Integrity works without you:
 
 - **At boot**, the boot hook repairs before the keystore daemon starts, and the app repairs again
   once the system has started (**Repair after every boot**).
-- **On a schedule**, the keybox and the fingerprint are refreshed (**Scheduled refresh**).
+- **On a schedule**, the keybox and the fingerprint are refreshed (**Scheduled refresh**), by the
+  app's scheduled work or by the package watcher, whichever comes first (see "Scheduled refreshes").
 - **While the system runs**, the package watcher keeps the target list current (**Add new apps at
   once**).
 - **After an update of the app**, the boot hook is installed again, so that it and the package
   watcher run the engine of the new version. This happens when the device is set up or when the app
-  installed a hook before; a device that was never set up is left alone.
+  installed a hook before; a device that was never set up is left alone. The settings of version 3.1
+  are handed to the engine then too (see "Updating from version 3.1").
 
 None of this runs before **Set up**. Nothing of the app is backed up or moved to a new device: on a
 new device, Replay Integrity starts as not set up, and does nothing until you choose **Set up**.
@@ -423,22 +488,67 @@ new device, Replay Integrity starts as not set up, and does nothing until you ch
 
 Replay Integrity writes the configuration the modules read: `keybox.xml`, `target.txt` and
 `security_patch.txt` under `/data/adb/tricky_store/`, and PlayIntegrityFork's `custom.pif.prop`.
-Its own data lives in `/data/adb/replay-integrity/`: its state, the settings applied last (which the
-boot hook applies), the certificate status list applied last, the installed fingerprint, the keybox
-replaced last, its log (`replay.log`), the copy of the engine that the boot hook runs, and the locks
-of the configuration and of the package watcher. The boot hook is `replay-integrity.sh` in
-`/data/adb/post-fs-data.d` (Magisk) or `/data/adb/post-mount.d` (KernelSU, APatch), and, for the
-package watcher, in `/data/adb/service.d`.
+Its own data lives in `/data/adb/replay-integrity/`, readable by root only: your settings
+(`preferences.json`), the settings applied last (which the boot hook applies), its state, the
+certificate status list it downloaded last, the installed fingerprint, the keybox replaced last, a
+record of every file it changed outside this directory with a copy of each as it was before
+(`journal.json`, `backup/`), its log (`replay.log`), the copy of the engine that the boot hook runs,
+and its locks. The boot hook is `replay-integrity.sh` in `/data/adb/post-fs-data.d` (Magisk) or
+`/data/adb/post-mount.d` (KernelSU, APatch), and, for the package watcher, in `/data/adb/service.d`.
+The app itself keeps only how it runs as root and whether it asked for permissions.
 
 ## Uninstalling
 
-Uninstall the app as usual. The boot hook then removes itself and the copy of the engine: the
-package watcher does so as soon as the package list changes, and the early script at the next boot
-otherwise. The files of the modules stay, so the modules keep working with the last configuration.
+Use **Settings → About → Uninstall**. It asks first; then the engine leaves the device as it was
+before Replay Integrity was used:
 
-`/data/adb/replay-integrity/` also stays, with the state, the log and the keybox replaced last,
-which holds private keys. Delete that directory with a root file manager or a root shell if you want
-nothing left.
+- every file it changed outside its own directory gets back its earlier contents and permissions, and
+  one that did not exist before is removed: `keybox.xml`, `target.txt` and `security_patch.txt`,
+  PlayIntegrityFork's `custom.pif.prop`, and the markers that disabled conflicting modules;
+- the files of the per-app keys it removed are put back;
+- a module it installed is removed by the root manager at the next boot, and a module it replaced
+  gets its earlier files back, in effect at the next boot;
+- the directories it created are removed while they are empty, then the boot hook, the package
+  watcher and `/data/adb/replay-integrity/`;
+- the keystore daemon is restarted, so that it reads the restored files, and Play services and the
+  Play Store are ended.
+
+Then the system asks whether to uninstall the app. If you keep it, it starts over as at its first
+start. From a shell, `replay-integrity uninstall` does the same without removing the app (see
+[The command line](cli.md)).
+
+A file that someone else changed since Replay Integrity last wrote it (another module, you) is left
+as it is. When something cannot be put back, nothing more is removed: the app says what failed, and
+`/data/adb/replay-integrity/` and the boot hook stay, so that **Uninstall** can be tried again, and
+the next boot tries again once the app is gone.
+
+**Keys deleted by the device's secure hardware do not come back.** A stale key is removed through
+the device's keystore (see "Outdated keys"), which also deletes the device's own key under the same
+name from its secure hardware (KeyMint). Uninstalling puts the key's file back, but the deleted key
+does not work again, and what was set up with it (a card, a passkey, an app's enrolment) must be set
+up again. The confirmation of **Uninstall** and of **Remove** says so.
+
+**Uninstalling the app another way.** While the boot hook is installed, the device is still
+restored:
+
+- with **Add new apps at once**, the package watcher notices within seconds that the app is gone,
+  confirms it with the package manager, and restores the device at once;
+- otherwise, at the next boot the boot hook finds the app gone, applies nothing, waits until the
+  system has started (up to an hour) and the package manager confirms it, and restores the device.
+
+Without the boot hook (**Repair at every boot** off, or before **Set up**), the device is restored at
+the next boot all the same: while the engine keeps anything on the device, a cleanup script
+(`/data/adb/service.d/replay-integrity-cleanup.sh`) stays, which does nothing but wait until the
+system has started, ask the package manager whether the app is still installed, and, when it is
+gone, restore the device as above and remove itself. It applies nothing and repairs nothing. It is
+put back after the next command of the engine if you delete it; **Uninstall** removes it with
+everything else.
+
+**Changes made by version 3.1 and earlier.** Those versions kept no record of what they changed.
+The first time this version changes a file, it records the file as it is then, so uninstalling
+returns such a file to the state version 3.1 left it in, not to the state before Replay Integrity
+was first installed; a file that only version 3.1 changed stays as it left it. Remove what remains
+with your root manager (the modules) or a root shell, if you want the state from before.
 
 ## Troubleshooting
 
@@ -453,22 +563,28 @@ nothing left.
 - **The keystore daemon is not running**: reboot after installing TEESimulator-RS.
 - **The keybox is revoked**: tap **Refresh**. If every source serves a revoked keybox, import a
   keybox of your own.
-- **Revocation not checked**: Google's certificate status list could not be downloaded. Check the
-  network; the next refresh tries again.
+- **Revocation not checked**: the engine has no copy of Google's certificate status list: no refresh
+  could download it yet. Check the network and tap **Refresh**.
 - **Spoof flags changed by another script**: tap **Repair**. If it keeps happening, look under
   **Conflicts** for a module that rewrites them.
 - **The boot hook is not installed**: tap **Refresh**, or turn **Repair at every boot** off and on.
   On a device whose root manager runs no boot scripts, the app repairs after the boot instead.
 - **A stale key is kept**: the keystore could not delete it; the next repair tries again. The log
   of the repair says why.
-- **A download fails**: a source that is not HTTPS, that serves more than 1 MiB, or that serves
-  something other than a keybox is left out, and the keyboxes of the other sources are still
+- **A download fails**: a source that is not HTTPS, that serves a keybox larger than 1 MiB (8 MiB
+  for a list of keyboxes), or that serves something other than a keybox is left out, and the keyboxes of the other sources are still
   considered. The refresh fails only when no source offered a keybox, or none could be installed;
   its problems are then listed under **Details** and in the outcome.
 - **No application can open files**: install or enable a file manager (Files) to import a keybox, a
   fingerprint or a module.
-- **The settings could not be read**: the app notifies you and uses the defaults. The stored
-  settings are kept for recovery; changing any setting stores new ones.
+- **The settings cannot be read** (the engine log names `preferences.json`): the engine refuses to
+  refresh, repair or change the settings rather than apply the defaults, which could restart
+  processes or remove keys you chose to keep. The boot hook still applies the settings applied last.
+  Fix the file from a root shell, or replace it with `replay-integrity preferences reset` (the
+  default settings) or `preferences import FILE`; the unreadable file is kept beside it as
+  `preferences.json.unreadable`.
+- **Uninstall failed**: the outcome lists what could not be put back (a file that cannot be written,
+  say). Nothing else was removed; fix the cause and tap **Uninstall** again.
 
 ## For developers
 

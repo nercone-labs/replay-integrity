@@ -184,6 +184,13 @@ impl PackageManager {
         Ok(PackageManager::installed()?.iter().any(|installed| installed == package))
     }
 
+    /// The files of the installed `package` (`cmd package path <package>`): its base APK first,
+    /// then its split APKs. An empty list when the package is not installed.
+    pub fn paths(package: &str) -> Result<Vec<std::path::PathBuf>, CommandError> {
+        let output = SystemCommand::run(SystemCommand::CMD, &["package", "path", package])?;
+        Ok(PackageManager::parse_packages(&output).into_iter().map(std::path::PathBuf::from).collect())
+    }
+
     /// The packages that were installed by the user or an application store, not with the system
     /// image (`cmd package list packages -3`).
     pub fn third_party() -> Result<Vec<String>, CommandError> {

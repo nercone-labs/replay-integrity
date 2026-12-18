@@ -127,10 +127,10 @@ object ReplayApp {
         val outcome = data.state.outcome
         LaunchedEffect(outcome) {
             val applied = outcome is Outcome.Refreshed || outcome is Outcome.Repaired || outcome is Outcome.Installed
-            if (applied && settings.applied && !settings.notificationsAsked && settings.notifyFailures &&
+            if (applied && data.setUp && !settings.notificationsAsked && data.preferences.notifyFailures &&
                 context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) {
-                model.configure { it.copy(notificationsAsked = true) }
+                model.replay.settings.update { it.copy(notificationsAsked = true) }
                 notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }

@@ -32,7 +32,11 @@ impl Module {
     pub const DISABLE: &'static str = "disable";
     /// The marker that removes a module at the next boot.
     pub const REMOVE: &'static str = "remove";
+    /// The marker of a module whose new version waits in `modules_update` for the next boot.
+    pub const UPDATE: &'static str = "update";
     pub const MARKER_MODE: u32 = 0o644;
+    /// The mode of `modules_update`, as the root managers make it.
+    pub const UPDATE_DIRECTORY_MODE: u32 = 0o755;
 
     /// Whether `id` is a valid module ID, as the root managers require: a letter, then
     /// letters, digits, `.`, `_` and `-`.

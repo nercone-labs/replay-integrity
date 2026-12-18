@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Files, Layout, Log, ReplayError, Settings};
+use crate::{Files, Layout, Log, Preferences, ReplayError, Settings};
 
 /// A file the engine installed: what it was, where it came from and when. The record describes
 /// the file as installed: an install of the bytes that are already there keeps the record of the
@@ -28,6 +28,30 @@ pub struct State {
     pub applied_at: Option<u64>,
     /// When the boot hook last ran `boot`, in seconds since the Unix epoch.
     pub booted_at: Option<u64>,
+    /// Whether the user set the device up: a refresh applied the configuration at least once.
+    /// Until then nothing runs without the user (no scheduled refresh, no repair after a boot).
+    pub set_up: bool,
+    /// Whether an operation that may have installed a file has not applied since: the file may be
+    /// in place while the keystore daemon still runs with the previous one, so the next apply that
+    /// may restart does so even when its own inputs did not change.
+    pub restart_pending: bool,
+    /// Whether the boot hook was left installed by the last change of it.
+    pub hook_installed: bool,
+    /// The last refresh, scheduled or not.
+    pub last_refresh: Option<RefreshRecord>,
+    /// When the certificate status list in the store was last downloaded, in seconds since the
+    /// Unix epoch. Its age decides whether a refresh downloads it again.
+    pub status_list_fetched_at: Option<u64>,
+}
+
+/// When a refresh finished, and what went wrong in it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshRecord {
+    /// Seconds since the Unix epoch.
+    pub at: u64,
+    /// Empty when it succeeded.
+    pub problems: Vec<String>,
 }
 
 /// `Store::APPLY_LOCK`, held until it is dropped: the proof, for the operations that take one,
@@ -61,6 +85,8 @@ impl Store {
     pub const PREVIOUS_KEYBOX: &'static str = "previous-keybox.xml";
     pub const LOG: &'static str = "replay.log";
     pub const SETTINGS: &'static str = "settings.json";
+    /// Every choice of the user (`Preferences`); `SETTINGS` is the part of them applied last.
+    pub const PREFERENCES: &'static str = "preferences.json";
     /// The certificate status list `apply` was given last (`Store::status_list`).
     pub const STATUS_LIST: &'static str = "status.json";
     /// The file the engine keeps the installed fingerprint in (`Store::fingerprint`).
@@ -123,6 +149,27 @@ impl Store {
         self.create()?;
         let json = serde_json::to_vec_pretty(settings).map_err(|error| ReplayError::io("serialize the settings", std::io::Error::other(error)))?;
         Files::write_atomic(&self.directory.join(Store::SETTINGS), &json, Store::FILE_MODE)
+    }
+
+    pub fn preferences_path(&self) -> PathBuf {
+        self.directory.join(Store::PREFERENCES)
+    }
+
+    /// The preferences of the user, or the defaults when there are none yet. Preferences that
+    /// cannot be read are an error (`Preferences::load`).
+    pub fn preferences(&self) -> Result<Preferences, ReplayError> {
+        Ok(Preferences::load(&self.preferences_path())?.unwrap_or_default())
+    }
+
+    /// Stores `preferences`, when they are acceptable (`Preferences::problems`): preferences the
+    /// engine would refuse to load are never written.
+    pub fn save_preferences(&self, preferences: &Preferences) -> Result<(), ReplayError> {
+        let problems = preferences.problems();
+        if !problems.is_empty() {
+            return Err(ReplayError::Rejected(problems));
+        }
+        self.create()?;
+        preferences.save(&self.preferences_path())
     }
 
     /// The copy of the engine that the boot hook runs. The engine of the application lives in

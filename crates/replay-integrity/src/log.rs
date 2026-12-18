@@ -51,9 +51,16 @@ pub struct Log {
 
 impl Log {
     pub const MAX_FILE_SIZE: u64 = 64 * 1024;
+    pub const FILE_MODE: u32 = 0o600;
 
     pub fn new(file: Option<PathBuf>) -> Log {
         Log { file, lines: Vec::new(), rotation_warned: false }
+    }
+
+    /// Stops writing to the file, keeping the lines: for a command that removes the directory of
+    /// the file, whose lines must not create it again.
+    pub fn detach_file(&mut self) {
+        self.file = None;
     }
 
     /// The path the log at `path` is moved to when it is rotated: `<file>.old`, next to it.
@@ -111,7 +118,11 @@ impl Log {
         }
         if let Some(path) = &self.file {
             // The log is diagnostic only; failing to write it must not fail the operation.
-            if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+            // Only root reads it; created private, whatever the umask of the caller (0 under some
+            // root shells) would make it.
+            if let Ok(mut file) = std::os::unix::fs::OpenOptionsExt::mode(OpenOptions::new().create(true).append(true), Log::FILE_MODE).open(path) {
+                // A file an earlier version created keeps its mode on opening; it is corrected.
+                let _ = file.set_permissions(<fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(Log::FILE_MODE));
                 let _ = writeln!(file, "{} {} {}", line.time, line.level.name(), line.message);
             }
         }

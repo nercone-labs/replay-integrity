@@ -9,7 +9,8 @@ use keybox::{KeyAlgorithm, KeyboxDocument};
 use replay_integrity::{
     ApplyMode, BootHook, BootReport, Conflicts, Declined, Engine, Files, Fingerprint, FingerprintProblem, KeyCategory, KeyProblem, KeyRemoval,
     KeyRemovalSettings, KeyVerdict, KeyboxCandidate, KeyboxPolicy, KeyboxVerdict, KeystoreConfig, Layout, Log, LogLevel, Module, OutdatedReason,
-    PackageWatcher, PatchDate, PersistedKey, ReplayError, Settings, SpoofFlag, SpoofFlags, Target, TargetList, TargetMode, TargetScope, WatchReport,
+    PackageWatcher, PatchDate, PersistedKey, Preferences, ReplayError, Settings, SpoofFlag, SpoofFlags, Target, TargetList, TargetMode, TargetScope,
+    WatchReport,
 };
 
 const TEST_KEYBOX: &str = include_str!("../../keybox/tests/fixtures/test-keybox.xml");
@@ -541,8 +542,9 @@ fn a_package_listed_twice_in_target_txt_appears_once() {
 
 #[test]
 fn boot_reports_its_outcome_by_name() {
-    let report = serde_json::to_value(BootReport::Uninstalled).unwrap();
+    let report = serde_json::to_value(BootReport::Uninstalled { cleanup: 42 }).unwrap();
     assert_eq!(report["outcome"], "uninstalled");
+    assert_eq!(report["cleanup"], 42);
 }
 
 #[test]
@@ -1671,4 +1673,73 @@ fn a_commented_json_entry_is_written_on_one_line_without_its_surrounding_whitesp
     let rendered = fingerprint.file.render();
     assert!(rendered.lines().any(|line| line == "#*.security_patch=2026-11-05"), "{rendered:?}");
     assert_eq!(rendered.lines().filter(|line| line.trim().is_empty()).count(), 0, "{rendered:?}");
+}
+
+/// Preferences that cannot be read must not lock the user out: replacing them (`preferences reset`
+/// and `import`) is the way out, and the unreadable file is kept rather than lost.
+#[test]
+fn unreadable_preferences_are_replaced_and_kept() {
+    let root = temporary_root();
+    let layout = Layout::new(&root);
+    let store = layout.store();
+    fs::create_dir_all(&store).unwrap();
+    fs::write(store.join("preferences.json"), b"{ not json").unwrap();
+    let mut engine = Engine::new(layout.clone());
+    assert!(engine.store.preferences().is_err());
+    let (preferences, _) = engine.replace_preferences(Preferences::default()).unwrap();
+    assert_eq!(preferences, Preferences::default());
+    assert_eq!(engine.store.preferences().unwrap(), Preferences::default());
+    assert_eq!(fs::read(store.join("preferences.json.unreadable")).unwrap(), b"{ not json");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// While the engine keeps a store, something must restore the device after the application is
+/// uninstalled, also without the boot hook: the cleanup script, which the early script of the hook
+/// makes unnecessary and which goes with everything else.
+#[test]
+fn a_store_without_the_boot_hook_gets_the_cleanup_script() {
+    let root = temporary_root();
+    let layout = Layout::new(&root);
+    let package = "dev.nercone.replayintegrity";
+    fs::create_dir_all(root.join("data/adb/magisk")).unwrap();
+    let cleanup = root.join("data/adb/service.d").join(BootHook::CLEANUP_FILE_NAME);
+    let mut engine = Engine::new(layout.clone());
+    engine.package = package.to_string();
+
+    // No store: nothing is kept, and nothing is installed.
+    assert!(engine.ensure_cleanup().unwrap().is_none());
+    assert!(!cleanup.exists());
+
+    // A store without the hook: the cleanup script, which runs the store's copy of the engine.
+    fs::create_dir_all(layout.store()).unwrap();
+    let hook = engine.ensure_cleanup().unwrap().expect("the cleanup script is installed");
+    assert!(hook.cleanup);
+    assert!(!hook.is_installed(), "the cleanup script is not the boot hook");
+    let script = fs::read_to_string(&cleanup).unwrap();
+    let copy = layout.store().join("replay-integrity");
+    assert!(script.contains(&format!("'{}' 'cleanup' '--package' '{package}'", copy.display())), "{script}");
+    assert!(script.trim_end().ends_with('&'), "the root manager does not wait for it: {script}");
+    assert!(copy.is_file());
+    // Installed once.
+    assert!(engine.ensure_cleanup().unwrap().is_none());
+    // The script names the version of the engine; one of another version is replaced, so that
+    // the copy of the engine that runs it reads what this version wrote.
+    assert!(script.contains(&format!("# Engine version {}.", env!("CARGO_PKG_VERSION"))), "{script}");
+    fs::write(&cleanup, script.replace(env!("CARGO_PKG_VERSION"), "0.0.1")).unwrap();
+    assert!(engine.ensure_cleanup().unwrap().is_some());
+    assert_eq!(fs::read_to_string(&cleanup).unwrap(), script);
+
+    // The boot hook makes it unnecessary; without the hook it comes back.
+    let executable = root.join("engine-binary");
+    fs::write(&executable, b"#!/system/bin/sh\n").unwrap();
+    let hook = BootHook::install(&layout, &executable, package, false).unwrap();
+    assert!(hook.is_installed() && !hook.cleanup);
+    assert!(engine.ensure_cleanup().unwrap().is_none());
+    BootHook::remove(&layout).unwrap();
+    assert!(engine.ensure_cleanup().unwrap().is_some());
+
+    // Removing the hook removes it too, and restoring the journal leaves nothing of it.
+    BootHook::remove(&layout).unwrap();
+    assert!(!cleanup.exists());
+    let _ = fs::remove_dir_all(&root);
 }

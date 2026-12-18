@@ -8,6 +8,26 @@ The application's Gradle build builds the engine with Cargo for every Android AB
 with the LLVM toolchain of the NDK (`<triple>33-clang`, the minimum SDK of the application). Cargo is
 taken from the `CARGO` variable, then `~/.cargo/bin`, then the `PATH`.
 
+The engine links BoringSSL (through the `boring` crate, see "Dependencies"), whose build script
+(`boring-sys`) compiles BoringSSL from source with CMake and generates its Rust bindings with
+bindgen. A build therefore needs, beside Rust and the NDK:
+
+- **CMake** on the `PATH`. `boring-sys` passes the NDK's `build/cmake/android.toolchain.cmake` (found
+  through `ANDROID_NDK_HOME`) and the ABI to CMake;
+- **libclang**, which bindgen loads at run time (its `runtime` feature); bindgen looks for it in the
+  usual places of an LLVM installation, or in the directory `LIBCLANG_PATH` names.
+
+`CargoBuild` sets the variables the build scripts read for the target: `CC_<triple>` and
+`CXX_<triple>` (the NDK's `<triple>33-clang` and `clang++`, so that BoringSSL is compiled for the
+minimum API level), `AR_<triple>` (`llvm-ar`), `ANDROID_NDK_HOME`,
+`BINDGEN_EXTRA_CLANG_ARGS_<triple>=--target=<triple>33` (NDK 30 requires the versioned target), and
+`BORING_BSSL_RUST_CPPLIB_<triple>`, which links the C++ runtime BoringSSL needs statically (the NDK's
+`libc++.a`, a linker script naming `c++_static` and `c++abi`, named exactly and not bundled): the
+engine runs as an executable outside the application, where no `libc++_shared.so` is on the library
+path. After the build, `CargoBuild` reads the executable's dynamic section with `llvm-readelf` and
+fails when it needs a library other than `libc.so`, `libdl.so`, `libm.so` and `liblog.so`, so that
+such a dependency shows in the build, not on a device where the engine could not start at all.
+
 The executable is packaged as `libreplay-integrity.so` in the native libraries of its ABI, so that
 the package installer extracts it into the native library directory, the one place from which an
 application may execute its own files. It must exist there as a file, so the libraries are packaged
@@ -45,22 +65,26 @@ CI builds with the stable toolchain and also checks that the workspace builds wi
 version (the shared workflow's MSRV check), as in TypeFace Droplet.
 
 The dependencies are few and declared once in `[workspace.dependencies]`: `serde` and `serde_json`
-(the command line and the files of the store), `quick-xml` (the keybox), `base64` (PEM), `sha2`
-(the SHA-256 of installed files), `lexopt` (the command line) and `rustix` (`flock`, `setsid`,
-signals, capabilities). The parsers of DER, X.509, attestation, keyboxes and property files are
-crates of the workspace.
+(the output and the files of the store), `quick-xml` (the keybox), `base64` (PEM and keyboxes served
+in base64), `sha2` (the SHA-256 of installed files and of the journal), `clap` (the command line,
+without its default features, see [engine.md](engine.md)), `rustix` (`flock`, `setsid`, signals,
+capabilities), `miniz_oxide` (inflating gzip and ZIP, through `crates/archive`) and `boring`
+(BoringSSL, through `crates/https`). The parsers of DER, CBOR, X.509, attestation, keyboxes and
+property files, the gzip and ZIP readers (`archive`) and the HTTPS client (`https`) are crates of the
+workspace.
 
-The engine has no TLS and verifies no signature: the application downloads every input over the
-platform's TLS (see [architecture.md](architecture.md), "The engine performs no network access"), and
-signatures are not verified on the device (see [keyboxes.md](keyboxes.md)). Its only cryptographic
-primitive is SHA-256 over files it wrote, which identifies them and protects nothing; so it links no
-TLS or cryptography library, BoringSSL included. A TLS fetcher in the engine (AlwaysStrong's `asfetch`
-uses rustls) was set aside.
+The engine downloads (see [architecture.md](architecture.md), "The engine downloads, with
+BoringSSL"), so it links BoringSSL through Cloudflare's `boring` crate, for TLS only: the HTTPS client
+is the workspace's own, and signatures are still not verified on the device (see
+[keyboxes.md](keyboxes.md)). SHA-256 stays with `sha2`, which identifies files and protects nothing.
+rustls and OpenSSL were set aside (see architecture.md). BoringSSL costs the build CMake, libclang and
+a C++ compiler; `boring` is built without its default features.
 
 The crates are built into the application and never published, so they say `publish = false`;
 cargo-deny then needs no license of their own and lets the path dependencies between them leave out
-the version. `deny.toml` fails on every RustSec advisory, on a license other than MIT, Apache-2.0 and
-Unicode-3.0, on a wildcard requirement, and on any source other than crates.io; two versions of one
+the version. `deny.toml` fails on every RustSec advisory, on a license other than MIT, Apache-2.0,
+Unicode-3.0, BSD-3-Clause and ISC (the last two came with `boring-sys`'s build dependencies, bindgen
+and libloading; both are permissive and need only their notice kept), on a wildcard requirement, and on any source other than crates.io; two versions of one
 crate only warn, because they cost build time, not safety.
 
 ### Gradle
@@ -96,6 +120,25 @@ applications share the file.
   known vulnerability.
 - **The Kotlin compiler runs inside the Gradle process** (`kotlin.compiler.execution.strategy=in-process`
   in `gradle.properties`), so that no Kotlin daemon writes files outside the project.
+
+### Licenses
+
+The engine includes BoringSSL (Apache License 2.0) through the crates `boring` (Apache License 2.0)
+and `boring-sys` (MIT License), linked statically. Both licenses ask a binary to carry them, so
+`app/src/main/assets/LICENSES.txt` holds their texts as the crates ship them
+(`deps/boringssl/LICENSE`, `LICENSE` of boring, `LICENSE-MIT` of boring-sys), and **About →
+Licenses** shows it. BoringSSL has no NOTICE file. Its test code under the Go license is not
+built into the engine, but its license file carries it, so the text is kept whole. The other Rust
+dependencies (MIT or Apache License 2.0) are not listed there, although their licenses ask the
+same: a known gap.
+
+- **When boring-sys is updated**, write `LICENSES.txt` again from the new crate's sources and the
+  version in its first lines: `LicensesTest` fails while the version there is not the one in
+  `Cargo.lock`.
+- **A file, not text generated at build time**: the build would depend on where Cargo keeps the
+  crate sources, and the text a release carries would not be in the repository to review.
+- The static C++ runtime (libc++, Apache License 2.0 with LLVM exception) asks for no notice in
+  a binary.
 
 ## Continuous integration
 

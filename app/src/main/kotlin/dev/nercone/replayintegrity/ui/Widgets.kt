@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
@@ -65,11 +66,13 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -141,8 +144,25 @@ object Widgets {
             val widest = if (columnsWidth != null && room >= TWO_COLUMNS) columnsWidth else maxWidth
             val side = max(SCREEN_PADDING, (this.maxWidth - widest) / 2)
             val width = this.maxWidth - side * 2
+            val list = rememberLazyListState()
+            // A list keeps the item it shows first in place when items are added above it, so a
+            // notice added on top (the outcome of an operation) would stay above the screen. While
+            // the list sits at its top, it moves to show an item added there.
+            // `requestScrollToItem` takes no lock of the list, so a scroll of the user's never ends
+            // this effect; the first reading only learns where the list is (a restored list may
+            // start below its top).
+            LaunchedEffect(list) {
+                var top = false
+                var count: Int? = null
+                snapshotFlow { Triple(list.layoutInfo.totalItemsCount, list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset) }.collect { (items, index, offset) ->
+                    val known = count
+                    if (top && known != null && items > known && index > 0) list.requestScrollToItem(0) else top = index == 0 && offset == 0
+                    count = items
+                }
+            }
             LazyColumn(
                 Modifier.fillMaxSize(),
+                state = list,
                 contentPadding = PaddingValues(start = side, end = side, top = SPACING, bottom = bottom),
                 verticalArrangement = Arrangement.spacedBy(spacing),
             ) { content(width) }
@@ -323,10 +343,11 @@ object Widgets {
         onSave: (String) -> Unit,
         icon: ImageVector? = null,
         keyboardType: KeyboardType = KeyboardType.Text,
+        enabled: Boolean = true,
     ) {
         var open by rememberSaveable { mutableStateOf(false) }
-        Item(index, count, headline, value, icon, onClick = { open = true })
-        if (open) {
+        Item(index, count, headline, value, icon, enabled, onClick = { open = true })
+        if (open && enabled) {
             var text by rememberSaveable { mutableStateOf(value) }
             val valid = validate(text)
             AlertDialog(
@@ -573,10 +594,11 @@ object Widgets {
         onAdd: (String) -> Unit,
         onRemove: (String) -> Unit,
         icon: ImageVector? = null,
+        enabled: Boolean = true,
     ) {
         var open by rememberSaveable { mutableStateOf(false) }
-        Item(index, count, headline, if (items.isEmpty()) stringResource(R.string.none) else items.joinToString(", "), icon, onClick = { open = true })
-        if (open) {
+        Item(index, count, headline, if (items.isEmpty()) stringResource(R.string.none) else items.joinToString(", "), icon, enabled, onClick = { open = true })
+        if (open && enabled) {
             AlertDialog(
                 onDismissRequest = { open = false },
                 title = { Text(headline) },

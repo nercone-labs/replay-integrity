@@ -14,7 +14,9 @@ ignore = []
 # The licenses the dependency graph uses today, all compatible with
 # distributing this project under MIT. A dependency under any other license
 # fails the job until it is reviewed and added here.
-allow = ["MIT", "Apache-2.0", "Unicode-3.0"]
+# BSD-3-Clause (bindgen) and ISC (libloading) come with boring-sys, which
+# builds BoringSSL; both are permissive and need only their notice kept.
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "BSD-3-Clause", "ISC"]
 confidence-threshold = 0.9
 # Crates that are not published need no license of their own.
 private = { ignore = true }

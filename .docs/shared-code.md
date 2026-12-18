@@ -13,15 +13,21 @@ the better version was taken, and both repositories now hold the same code.
   and control groups, the keystore (`DeviceKeystore`), watches of files (`FileWatch`) and system
   commands (`SystemCommand`). Each engine uses only some of them; the linker leaves the rest out,
   and one crate for both is simpler to keep equal than two that differ by a few modules.
+- **`crates/archive`**, the whole crate, byte for byte: reading gzip members and ZIP archives with
+  `miniz_oxide`, with a cap on what they produce. Both engines use it;
+  Replay Integrity unwraps keyboxes that mirrors serve compressed (`Container`, see
+  [engine.md](engine.md), "Downloads").
 - **`src/log.rs`** of each engine crate, byte for byte.
 - **The `privilege` package** of the application: `Privilege`, `PrivilegeSelector`,
   `RootPrivilege`, `ShizukuPrivilege`, `CommandService`, `ProcessRunner` and
   `ICommandService.aidl`.
 - **`engine/EngineProtocol.kt`**: how the application reads what its engine prints (the
   response, its log, `EngineException`, `EngineResult`). The JSON settings stay each
-  application's (`EngineJson`): Replay Integrity coerces unknown values to their defaults (its
-  settings are read by newer and older versions), and TypeFace Droplet must not, because it would
-  rewrite a configuration of a newer version with the values it does not know replaced.
+  application's (`EngineJson`): Replay Integrity coerces unknown values to their defaults, because
+  it only reads what its engine reports and changes the preferences by patches that name only what
+  changed (see [application.md](application.md), "Changing the preferences"), so a value it does not
+  know is never written back; TypeFace Droplet must not, because it would rewrite a configuration of
+  a newer version with the values it does not know replaced.
 - **`ui/Widgets.kt`** (the parts every screen is made of, the status card `Hero`, its buttons
   `Actions`, the name and icon `Identity`), **`ui/Frame.kt`** (the top bar, the navigation, the
   dialog of a restricted root and the sheet of the engine log, generic over each application's
@@ -41,6 +47,7 @@ A change to one of these parts is made in both repositories, in the same words, 
 
 ```sh
 diff -r crates/android ../typeface-droplet/crates/android
+diff -r crates/archive ../typeface-droplet/crates/archive
 diff crates/replay-integrity/src/log.rs ../typeface-droplet/crates/typeface-droplet/src/log.rs
 # Kotlin: compare after replacing the package names
 diff <(sed s/replayintegrity/X/g app/src/main/kotlin/dev/nercone/replayintegrity/ui/Frame.kt) \

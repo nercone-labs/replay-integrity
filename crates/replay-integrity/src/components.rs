@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use crate::{Files, Layout, Module, ReplayError};
+use crate::{Journal, Layout, Module, ReplayError, Store};
 
 /// A module that Replay Integrity configures, and how it is recognized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -133,7 +133,7 @@ impl Conflicts {
         for module in Conflicts::active(layout) {
             for directory in [layout.modules().join(&module.id), layout.modules_update().join(&module.id)] {
                 if directory.join(Module::PROP).is_file() {
-                    Files::write_atomic(&directory.join(Module::DISABLE), b"", Module::MARKER_MODE)?;
+                    Journal::write(&Store::new(layout), &directory.join(Module::DISABLE), b"", Module::MARKER_MODE)?;
                 }
             }
             disabled.extend(Module::read(layout, &module.id));

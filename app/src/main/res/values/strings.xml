@@ -298,14 +298,16 @@
     <string name="settings_about">About</string>
     <string name="settings_version">Version %1$s, engine %2$s</string>
     <string name="settings_store_title">Engine store</string>
-    <string name="settings_store">The engine keeps its state, the applied settings, the installed fingerprint, the previous keybox and the copy of itself that the boot hook runs in %1$s.</string>
+    <string name="settings_store">The engine keeps the preferences, its state, the applied settings, the installed fingerprint, the previous keybox, the copy of itself that the boot hook runs, and a copy of every file it changed outside it, in %1$s.</string>
     <string name="settings_capabilities">Root capabilities</string>
     <string name="settings_capabilities_ok">All the capabilities the engine needs are present</string>
     <string name="settings_source_title">Source code</string>
     <string name="settings_credits">Credits</string>
     <string name="settings_credits_short">TEESimulator-RS, Play Integrity Fork, AlwaysStrong</string>
     <string name="settings_credits_text">Replay Integrity drives TEESimulator-RS (Enginex0, JingMatrix) and Play Integrity Fork (osm0sis, chiteroman), and uses the keybox and fingerprint sources of AlwaysStrong (Evokerr). It works with Shizuku and Sui (RikkaApps).</string>
-    <string name="settings_uninstall">When Replay Integrity is uninstalled, its boot hook removes itself at the next boot. The files of the modules (keybox.xml, target.txt, security_patch.txt, custom.pif.prop) are kept, so that the modules keep working.</string>
+    <string name="settings_licenses">Licenses</string>
+    <string name="settings_licenses_short">BoringSSL, boring, boring-sys</string>
+    <string name="settings_uninstall">Uninstall Replay Integrity from here: the engine puts back every file it changed (keybox.xml, target.txt, security_patch.txt, custom.pif.prop, the persisted keys it removed, the modules it installed or replaced), and removes its files and the boot hook before the system removes the application. A file someone else changed since is left as it is. When it is uninstalled otherwise, its package watcher does the same at once, or the next boot does, also without the boot hook (a cleanup script stays for that while the engine keeps files). Keys the device\'s secure hardware deleted do not work again.</string>
     <string name="operation_preparing">Starting…</string>
     <string name="operation_checking">Checking…</string>
     <string name="operation_refreshing">Refreshing…</string>
@@ -314,11 +316,9 @@
     <string name="operation_inspecting">Checking the file…</string>
     <string name="operation_installing">Installing…</string>
     <string name="operation_installing_module">Installing the module…</string>
-    <string name="operation_configuring_boot">Configuring the boot hook…</string>
     <string name="operation_disabling_conflicts">Disabling conflicting modules…</string>
     <string name="boot_failed">Could not repair after the boot: %1$s</string>
     <string name="refresh_failed">The scheduled refresh failed:\n%1$s</string>
-    <string name="settings_unreadable">The settings could not be read, so the defaults are in use. The stored document is kept for recovery; changing any setting stores one that reads.</string>
     <plurals name="summary_targets">
         <item quantity="one">%1$d package in target.txt.</item>
         <item quantity="other">%1$d packages in target.txt.</item>
@@ -393,7 +393,7 @@
     <string name="outdated_kept">Kept by the settings</string>
     <string name="outdated_remove">Remove</string>
     <string name="outdated_remove_title">Remove %1$s?</string>
-    <string name="outdated_remove_text">What was set up with this key is lost: a card in Google Wallet, a passkey or an application\'s enrolment must be set up again. The application makes a new key with the current keybox.</string>
+    <string name="outdated_remove_text">What was set up with this key is lost: a card in Google Wallet, a passkey or an application\'s enrolment must be set up again. The application makes a new key with the current keybox. This cannot be undone: uninstalling Replay Integrity puts back a copy of the key\'s file, but a key the device\'s secure hardware deleted does not work again.</string>
     <string name="outdated_remove_integrity_text">The Play Store makes this key again with the current keybox. It holds nothing of yours.</string>
     <string name="operation_removing_key">Removing the key…</string>
     <string name="outcome_key_removed">Key removed</string>
@@ -424,7 +424,7 @@
     <string name="settings_applying_boot_hook">repaired at boot</string>
     <string name="settings_applying_no_boot_hook">no boot hook</string>
     <string name="protection_custom_short">Custom</string>
-    <string name="settings_about_short">Version, engine store, credits</string>
+    <string name="settings_about_short">Versions, engine store, credits, uninstall</string>
     <string name="settings_schedule">Schedule</string>
     <string name="keybox_source_lenient">lenient</string>
     <string name="keybox_source_add">Add a keybox source</string>
@@ -486,4 +486,12 @@
         <item quantity="one">%1$d target app was not installed from Google Play: %2$s. Unless your Google account owns it, it gets DEVICE only, not BASIC or STRONG.</item>
         <item quantity="other">%1$d target apps were not installed from Google Play: %2$s. Unless your Google account owns them, they get DEVICE only, not BASIC or STRONG.</item>
     </plurals>
+    <string name="uninstall">Uninstall</string>
+    <string name="uninstall_help">Restores the device as before Replay Integrity, then uninstalls it</string>
+    <string name="uninstall_title">Uninstall Replay Integrity?</string>
+    <string name="uninstall_text">Every file Replay Integrity changed is put back as it was, the modules it installed are removed at the next reboot, and the preferences, the installed keybox and fingerprint and the boot hook are removed. Keys the device\'s secure hardware deleted do not work again. This cannot be undone. The system then asks to uninstall the application.</string>
+    <string name="uninstall_confirm">Restore and uninstall</string>
+    <string name="operation_uninstalling">Restoring the device</string>
+    <string name="outcome_uninstalled">The device is restored</string>
+    <string name="outcome_uninstalled_text">Everything Replay Integrity changed was undone. If you keep the application, it starts over as at its first start.</string>
 </resources>

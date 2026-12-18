@@ -105,6 +105,8 @@ impl KeystoreDaemon {
             .arg(format!("./{}", KeystoreDaemon::DAEMON))
             .arg(&self.module)
             .current_dir(&self.module)
+            // It outlives the engine and the application: see `Daemon::spawn_from`.
+            .env_remove("TMPDIR")
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

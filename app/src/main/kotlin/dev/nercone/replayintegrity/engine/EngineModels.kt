@@ -10,8 +10,8 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.longOrNull
 
 // The data exchanged with the engine. Every type mirrors a type of the `replay-integrity` crate and its
-// JSON form; see crates/replay-integrity/src/engine.rs. Unknown fields are ignored, so that a field the
-// engine adds later does not break an older reader.
+// JSON form; see crates/replay-integrity/src. Unknown fields are ignored, so that a field the engine
+// adds later does not break an older reader.
 
 object EngineJson {
     val json = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true; coerceInputValues = true }
@@ -308,6 +308,8 @@ data class BootHook(
     val managers: List<RootManager> = emptyList(),
     val scripts: List<String> = emptyList(),
     val watches: Boolean = false,
+    /** Whether the cleanup script, which restores the device after the application is uninstalled without the hook, is installed. */
+    val cleanup: Boolean = false,
     val watcher: Long? = null,
 ) {
     val installed: Boolean get() = scripts.isNotEmpty()
@@ -336,17 +338,6 @@ data class EngineSettings(
         key to value
     }.toMap()
 
-    /** Whether `other` makes the engine do the same: the order of the lists does not matter. */
-    fun sameAs(other: EngineSettings): Boolean =
-        extraPackages.toSet() == other.extraPackages.toSet() &&
-            excludedPackages.toSet() == other.excludedPackages.toSet() &&
-            targetScope == other.targetScope &&
-            targetMode == other.targetMode &&
-            playTargetMode == other.playTargetMode &&
-            overrides() == other.overrides() &&
-            keyRemoval == other.keyRemoval &&
-            endBackgroundApplications == other.endBackgroundApplications
-
     companion object {
         fun override(key: String, value: Boolean): List<JsonElement> = listOf(JsonPrimitive(key), JsonPrimitive(value))
 
@@ -361,6 +352,123 @@ data class EngineSettings(
         fun isPackageName(name: String): Boolean = PACKAGE_NAME.matches(name)
     }
 }
+
+/**
+ * The container a keybox source serves its keybox in (`KeyboxFormat` of the engine). `AUTO` tells
+ * it from the download; `INDEX` is a list of keyboxes with the mirror's judgement of each.
+ */
+@Serializable
+enum class KeyboxFormat {
+    @SerialName("auto") AUTO,
+    @SerialName("xml") XML,
+    @SerialName("base64") BASE64,
+    @SerialName("gzip") GZIP,
+    @SerialName("zip") ZIP,
+    @SerialName("index") INDEX,
+}
+
+/** Where keyboxes are downloaded from, with how they are read (`KeyboxSource` of the engine). */
+@Serializable
+data class KeyboxSource(val url: String, val lenient: Boolean = false, val format: KeyboxFormat = KeyboxFormat.AUTO)
+
+/** When a downloaded keybox replaces the installed one (`KeyboxReplacement` of the engine). */
+@Serializable
+enum class KeyboxReplacement {
+    /** Only when the installed keybox is missing, revoked, untrusted or about to expire, and not with a worse one. */
+    @SerialName("whenNeeded") WHEN_NEEDED,
+
+    /** Whenever the downloaded keybox is not worse. */
+    @SerialName("noDowngrade") NO_DOWNGRADE,
+}
+
+@Serializable
+data class KeyboxPreferences(
+    val automatic: Boolean = true,
+    val replacement: KeyboxReplacement = KeyboxReplacement.WHEN_NEEDED,
+    val expiryMarginHours: Int = Preferences.DEFAULT_EXPIRY_MARGIN_HOURS,
+    val sources: List<KeyboxSource> = Preferences.DEFAULT_KEYBOX_SOURCES,
+) {
+    /** The sources in the order their keyboxes are offered, without a URL repeated. */
+    fun orderedSources(): List<KeyboxSource> = sources.distinctBy { it.url }
+}
+
+@Serializable
+data class FingerprintPreferences(val automatic: Boolean = true, val url: String = Preferences.DEFAULT_FINGERPRINT_URL)
+
+@Serializable
+data class RefreshPreferences(val hours: Int = Preferences.DEFAULT_REFRESH_HOURS, val unmetered: Boolean = false)
+
+/**
+ * What the user chose, which the engine keeps (`Preferences` of the engine). The application
+ * reads them from `StatusReport.preferences` and changes them through the engine
+ * (`Engine.mergePreferences`), which refuses preferences it would not accept.
+ */
+@Serializable
+data class Preferences(
+    val version: Int = 1,
+    val settings: EngineSettings = EngineSettings(),
+    val keybox: KeyboxPreferences = KeyboxPreferences(),
+    val fingerprint: FingerprintPreferences = FingerprintPreferences(),
+    val refresh: RefreshPreferences = RefreshPreferences(),
+    /** Whether a change restarts the keystore daemon and ends the Play processes, so that it takes effect at once. */
+    val restartOnChange: Boolean = true,
+    /** Whether the root manager runs the engine at every boot, before the framework starts. */
+    val bootHook: Boolean = true,
+    /** Whether the boot hook also runs the package watcher. */
+    val watchPackages: Boolean = true,
+    /** Whether the application repairs after every boot, once the system has started. */
+    val repairAfterBoot: Boolean = true,
+    /** Whether a failure of a scheduled or boot run is notified. */
+    val notifyFailures: Boolean = true,
+    /** Packages the user confirmed as licensed although Google Play did not install them. */
+    val licensedPackages: List<String> = emptyList(),
+) {
+    companion object {
+        const val DEFAULT_KEYBOX_URL = "https://evoker.qzz.io/key"
+        const val DEFAULT_KEYBOX_INDEX_URL = "https://evoker.qzz.io/keys.json"
+        const val DEFAULT_FINGERPRINT_URL = "https://raw.githubusercontent.com/Vagelis1608/get_the_canary_miner/main/devices/bluejay.pif.prop"
+
+        /** The sources a fresh installation starts with (`KeyboxPreferences::default_sources` of the engine). */
+        val DEFAULT_KEYBOX_SOURCES = listOf(
+            KeyboxSource(DEFAULT_KEYBOX_INDEX_URL, lenient = true, format = KeyboxFormat.INDEX),
+            KeyboxSource(DEFAULT_KEYBOX_URL, lenient = true),
+        )
+        const val DEFAULT_REFRESH_HOURS = 6
+        val REFRESH_CHOICES = listOf(0, 3, 6, 12, 24)
+        const val DEFAULT_EXPIRY_MARGIN_HOURS = 48
+
+        /** Every choice is longer than the longest refresh interval (24 hours), so that a refresh comes in time. */
+        val EXPIRY_MARGIN_CHOICES = listOf(48, 72, 168)
+
+        /** Whether `url` is an absolute `https` URL with a host; the engine checks it again and refuses anything else. */
+        fun isHTTPS(url: String): Boolean = runCatching { java.net.URI(url) }.getOrNull()?.let { it.scheme.equals("https", ignoreCase = true) && !it.host.isNullOrEmpty() } == true
+    }
+}
+
+/**
+ * A set of choices for every preference that trades the safety of the user's data against how
+ * surely and how quickly STRONG is reached (`Protection` of the engine). Choosing one sets them
+ * all (`Engine.setProtection`); the preferences then match none once the user changes one.
+ */
+@Serializable
+enum class Protection {
+    @SerialName("safety") SAFETY,
+    @SerialName("balanced") BALANCED,
+    @SerialName("integrity") INTEGRITY,
+    ;
+
+    /** The engine's name of the protection on its command line. */
+    val argument: String get() = name.lowercase()
+
+    companion object {
+        /** The protection of the default preferences. */
+        val DEFAULT = BALANCED
+    }
+}
+
+/** When a refresh finished, in seconds since the Unix epoch, and its problems; none when it succeeded. */
+@Serializable
+data class RefreshRecord(val at: Long, val problems: List<String> = emptyList())
 
 @Serializable
 data class StatusReport(
@@ -389,6 +497,22 @@ data class StatusReport(
     val settings: EngineSettings = EngineSettings(),
     val missingCapabilities: List<String> = emptyList(),
     val strongReady: Boolean = false,
+    /** What the user chose; its settings take effect at the next apply. */
+    val preferences: Preferences = Preferences(),
+    /** The protection the preferences match, or `null` when the user adjusted them. */
+    val protection: Protection? = null,
+    /** Whether the settings of `preferences` differ from those applied last (never before the device is set up). */
+    val pending: Boolean = false,
+    /**
+     * Whether the user set the device up: a refresh (Set up) applied the configuration at least
+     * once. Until then nothing runs without the user.
+     */
+    val setUp: Boolean = false,
+    /** Whether a file was installed and the keystore daemon not restarted since. */
+    val restartPending: Boolean = false,
+    val lastRefresh: RefreshRecord? = null,
+    /** When the next scheduled refresh is due, in seconds since the Unix epoch; `null` when none is scheduled. */
+    val refreshDueAt: Long? = null,
 ) {
     fun component(component: Component): ComponentState? = components.find { it.component == component }
 
@@ -467,3 +591,40 @@ object SpoofFlag {
 
     fun isKnown(key: String): Boolean = key in ALL
 }
+
+@Serializable
+data class VersionReport(val version: String)
+
+/** What a refresh did: each part, or why it failed (`RefreshReport` of the engine). */
+@Serializable
+data class RefreshReport(
+    val keybox: InstallReport? = null,
+    val fingerprint: InstallReport? = null,
+    val apply: ApplyReport = ApplyReport(),
+    val hook: BootHook? = null,
+    val problems: List<String> = emptyList(),
+)
+
+/** What `refresh --if-due` did (`ScheduledRefresh` of the engine), told by `outcome`. */
+@Serializable
+data class ScheduledRefresh(val outcome: String, val report: RefreshReport? = null, val dueAt: Long? = null) {
+    companion object {
+        const val REFRESHED = "refreshed"
+        const val NOT_DUE = "notDue"
+        const val BUSY = "busy"
+    }
+}
+
+/** What a repair, or the installation of a file the user chose, did (`RepairReport` of the engine). */
+@Serializable
+data class RepairReport(val install: InstallReport? = null, val apply: ApplyReport = ApplyReport(), val restarted: Boolean = false)
+
+/** The preferences after a change, with what follows from them, and the boot hook when the change moved it. */
+@Serializable
+data class PreferencesReport(val preferences: Preferences = Preferences(), val protection: Protection? = null, val pending: Boolean = false, val hook: BootHook? = null)
+
+@Serializable
+data class MigrationReport(val migrated: Boolean = false, val leftOut: List<String> = emptyList())
+
+@Serializable
+data class UninstallReport(val restarted: Boolean = false)

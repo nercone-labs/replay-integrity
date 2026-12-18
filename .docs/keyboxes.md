@@ -31,10 +31,10 @@ keyboxes weak and made the repair try to replace working ones.)
   equal, and a revoked offered keybox could replace a working one. A clock that is merely behind is
   not told apart from certificates that are genuinely not valid yet, and gets no leniency: an offered
   keybox must not be able to claim a wrong clock.
-- **The status list** comes from the application, which downloads it; the engine parses it once per
-  command and judges with the copy saved in the store when it is given none (the application cannot
-  download it, or checks a file as itself, without root, and then tells that revocation was not
-  checked).
+- **The status list** is downloaded by the engine at a refresh, when its copy in the store is older
+  than an hour; every other command judges with the copy (see [engine.md](engine.md), "The status
+  list"). It is parsed once per command. Without any copy, revocation is not checked, and the verdict
+  says so. `inspect keybox --status FILE` judges with a list the caller gives.
 
 ### Signatures are not verified on the device
 
@@ -48,8 +48,11 @@ reported.
 
 The embedded trust anchors (`crates/attestation/roots/google.pem`) are the two roots
 `developer.android.com` lists, verified byte for byte against
-`https://android.googleapis.com/attestation/root` when the crate was written; the application can pass
-the live list, so a new root needs no update.
+`https://android.googleapis.com/attestation/root` when the crate was written. The engine judges with
+these embedded roots only (`TrustAnchors::google`): a new root needs an update. `TrustAnchors::from_json`
+reads the published list, but nothing downloads it; downloading it was not added because a root that
+Google adds is rare and announced, and a list taken from the network would let whoever serves it
+add a root.
 
 ## Keyboxes as mirrors serve them
 
@@ -82,7 +85,7 @@ target).
   set only when the text is not well-formed XML, which is what makes a daemon read no key.
 - **Recovery is per source.** A source must be marked lenient to be read this way (only the default
   mirror's two sources are, by default); a file the user imports is always read strictly.
-- **Install the checked keys, not the downloaded text.** `install-keybox` writes `KeyboxDocument::render`
+- **Install the checked keys, not the downloaded text.** Installing a keybox (`Engine::install_keyboxes`) writes `KeyboxDocument::render`
   of the keys, and only the usable ones when there are any (`KeyboxVerdict::keys_to_write`, selected
   with `KeyboxDocument::select_keys`), so the daemon cannot prefer a revoked RSA key to a usable EC key
   and reads exactly what was checked. `keybox.xml` is mode 0600.
@@ -91,7 +94,7 @@ target).
   reads no key from it, so writing the recovered keys cannot leave it worse off. Every recovered key is
   written, and the original is kept as the previous keybox.
 - **An unreadable installed keybox does not stop `apply`**: it gives no signers, as a missing one does,
-  so no key is judged outdated against it, and `status` and `apply` warn of it.
+  so no key is judged outdated against it, and `state` and `apply` warn of it.
 
 ## When a downloaded keybox replaces the installed one
 
@@ -103,7 +106,7 @@ target).
   `defect` is repaired by the next `apply`. A keybox that ranks the same replaces the installed one,
   because a mirror rotates its keybox before a leak is listed; expiry is not part of the rank for the
   same reason (ranking by expiry would keep a leaked keybox until the moment of revocation).
-- **`WhenNeeded`** (the application's default) adds that the installed keybox is replaced only when it
+- **`WhenNeeded`** (the default of the preferences) adds that the installed keybox is replaced only when it
   will not have a usable EC key at the end of a margin (48 hours by default, longer than the longest
   scheduled refresh). A keybox whose revocation is not known is kept while it is usable: replacing a
   working keybox may cost the enrolments of the keys attested with it (see [keys.md](keys.md)).
@@ -112,11 +115,11 @@ target).
   because the rank includes the patch level of provisioning: without it, a keybox about to expire
   would be kept against a usable offer provisioned at an older patch level until it stopped
   working, and the device would be without STRONG until the next refresh after that.
-- A keybox the user imports is installed without this check: it is the user's decision, as long as
-  one key matches.
+- A keybox the user imports (`install keybox FILE`) is installed under `KeyboxPolicy::Replace`, without
+  this check: it is the user's decision, as long as one key matches.
 
-The application downloads the keyboxes of every source and offers them to the engine at once
-(`install-keybox --candidates`); the engine chooses the best and then applies the policy to it. A
+A refresh downloads the keyboxes of every source and offers them at once (`Engine::offer_keyboxes`,
+then `Engine::install_keyboxes`); the engine chooses the best and then applies the policy to it. A
 declined keybox is never a refresh problem: the installed one is better, and a problem would make
 the scheduled refresh retry and notify every time a mirror serves a worse keybox. A source, or a
 keybox of a list, that cannot be downloaded is a problem only when the engine was offered nothing or
@@ -177,9 +180,14 @@ Key 1 is a CBOR `int` and may be negative.
 
 A source may serve a list of keyboxes instead of one (`KeyboxFormat::INDEX`), in the form of
 `https://evoker.qzz.io/keys.json`: a JSON array of objects with `file` (a URL relative to the list)
-and the mirror's judgement of each keybox. The application reads the list (`KeyboxIndex`), skips
-the entries the mirror knows to be bad (revoked, expired, a broken chain, a mismatched key, only red
-dots), and downloads at most eight, best graded and newest first. The engine still judges each of
+and the mirror's judgement of each keybox. The engine reads the list (`KeyboxIndex`, in
+`keybox_index.rs`), skips the entries the mirror knows to be bad (revoked, expired, banned or untrusted,
+CRL-revoked, a broken chain, a mismatched key, only red dots, past its expiry), and downloads at most
+eight (`KeyboxIndex::MAX_CANDIDATES`): the most green dots first, then the fewest red, then the newest.
+An entry whose `file` does not resolve to an HTTPS URL against the list is left out. A list is at most
+8 MiB; a source on `Auto` is read as a list when its body starts with `[` (see
+[engine.md](engine.md), "Downloads"). A list that offers no keybox that may work is a failure of the
+source. The engine still judges each of
 them itself: the mirror's judgement only chooses what is downloaded, so a mirror that judges wrongly
 can make the engine see fewer keyboxes, never install a bad one.
 
@@ -214,8 +222,9 @@ can make the engine see fewer keyboxes, never install a bad one.
 
 Rendering needs the private key, so `KeyboxKey` keeps its PEM block. Its `Debug` form leaves the
 block out, so a log line or a panic message never carries it. The engine is a short-lived process,
-and the block is written only to `keybox.xml` and the store's previous keybox (both 0600). The
-application deletes a downloaded or chosen keybox from its cache once it is installed or dismissed
+and the block is written only to `keybox.xml`, the store's previous keybox and the journal's copy of an
+earlier `keybox.xml` in `backup/` (all 0600). A downloaded keybox stays in the engine's memory only.
+The application deletes a keybox the user chose from its cache once it is installed or dismissed
 (see [application.md](application.md)).
 
 ## The parsing crates

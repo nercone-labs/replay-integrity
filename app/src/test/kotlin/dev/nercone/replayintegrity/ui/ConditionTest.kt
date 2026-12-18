@@ -1,13 +1,11 @@
 package dev.nercone.replayintegrity.ui
 
-import dev.nercone.replayintegrity.config.Settings
 import dev.nercone.replayintegrity.engine.DaemonState
 import dev.nercone.replayintegrity.engine.EngineException
-import dev.nercone.replayintegrity.engine.EngineSettings
 import dev.nercone.replayintegrity.engine.FingerprintReport
 import dev.nercone.replayintegrity.engine.KeyboxVerdict
+import dev.nercone.replayintegrity.config.Settings
 import dev.nercone.replayintegrity.engine.StatusReport
-import dev.nercone.replayintegrity.engine.TargetScope
 import dev.nercone.replayintegrity.privilege.CommandResult
 import dev.nercone.replayintegrity.privilege.Privilege
 import dev.nercone.replayintegrity.privilege.PrivilegeSelection
@@ -19,8 +17,8 @@ import org.junit.Test
 
 /**
  * The verdict of the home screen must tell every state the device can be in, and never take a
- * failure for a reading that is still in progress; the pending notice must follow the settings
- * the engine applied, whatever the order of their lists.
+ * failure for a reading that is still in progress; the pending notice must follow what the
+ * engine says.
  */
 class ConditionTest {
     object Root : Privilege {
@@ -31,9 +29,7 @@ class ConditionTest {
 
     val available = PrivilegeSelection(Root, listOf(Privilege.Kind.ROOT to PrivilegeStatus.Available(0)))
     val missing = PrivilegeSelection(null, listOf(Privilege.Kind.ROOT to PrivilegeStatus.Unavailable(PrivilegeStatus.Reason.DENIED)))
-    val applied = Settings.Values(applied = true)
-
-    fun condition(state: UiState, settings: Settings.Values = applied) = HomeScreen.condition(state, settings)
+    fun condition(state: UiState) = HomeScreen.condition(state)
 
     @Test
     fun beforeTheFirstCheckTheAppIsPreparing() {
@@ -68,6 +64,7 @@ class ConditionTest {
         keybox = KeyboxVerdict(revocationChecked = true),
         integrity = FingerprintReport(),
         daemon = DaemonState(daemons = listOf(1L)),
+        setUp = true,
     )
 
     @Test
@@ -77,15 +74,15 @@ class ConditionTest {
         val restricted = UiState(ready = true, privilege = available, status = complete.copy(missingCapabilities = listOf("CAP_KILL")))
         assertEquals(HomeScreen.Condition.READY, condition(ready))
         assertEquals(HomeScreen.Condition.ATTENTION, condition(notReady))
-        assertEquals(HomeScreen.Condition.NOT_SET_UP, condition(notReady, Settings.Values(applied = false)))
+        assertEquals(HomeScreen.Condition.NOT_SET_UP, condition(notReady.copy(status = notReady.status?.copy(setUp = false))))
         assertEquals(HomeScreen.Condition.RESTRICTED, condition(restricted))
     }
 
     @Test
     fun aDeviceNeverSetUpIsNotReadyWhateverIsInPlace() {
         // Nothing keeps the pieces valid until the application has applied its configuration.
-        val ready = UiState(ready = true, privilege = available, status = complete)
-        assertEquals(HomeScreen.Condition.NOT_SET_UP, condition(ready, Settings.Values(applied = false)))
+        val ready = UiState(ready = true, privilege = available, status = complete.copy(setUp = false))
+        assertEquals(HomeScreen.Condition.NOT_SET_UP, condition(ready))
     }
 
     @Test
@@ -103,15 +100,17 @@ class ConditionTest {
     }
 
     @Test
-    fun changesArePendingOnlyWhenTheAppliedSettingsDiffer() {
-        val settings = applied.copy(extraPackages = listOf("a.b", "c.d"))
-        val same = UiState(status = StatusReport(settings = settings.engine().copy(extraPackages = listOf("c.d", "a.b"))))
-        val other = UiState(status = StatusReport(settings = settings.engine().copy(targetScope = TargetScope.PLAY)))
-        assertFalse(ScreenData(same, settings).pending)
-        assertTrue(ScreenData(other, settings).pending)
-        // Nothing is pending before the first apply, or without a reading of the device.
-        assertFalse(ScreenData(other, settings.copy(applied = false)).pending)
-        assertFalse(ScreenData(UiState(), settings).pending)
-        assertFalse(ScreenData(UiState(status = StatusReport(settings = EngineSettings())), Settings.Values()).pending)
+    fun changesArePendingAsTheEngineSays() {
+        assertTrue(ScreenData(UiState(status = StatusReport(pending = true)), Settings.Values()).pending)
+        assertFalse(ScreenData(UiState(status = StatusReport(pending = false)), Settings.Values()).pending)
+        // Without a reading of the device, nothing is pending.
+        assertFalse(ScreenData(UiState(), Settings.Values()).pending)
+    }
+
+    @Test
+    fun thePreferencesAreEditableOnlyWithAReadingAndAPrivilege() {
+        assertTrue(ScreenData(UiState(privilege = available, status = StatusReport()), Settings.Values()).editable)
+        assertFalse(ScreenData(UiState(privilege = available), Settings.Values()).editable)
+        assertFalse(ScreenData(UiState(privilege = missing, status = StatusReport()), Settings.Values()).editable)
     }
 }

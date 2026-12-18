@@ -2,7 +2,7 @@ use attestation::StatusList;
 use keybox::{KeyAlgorithm, KeyboxDocument};
 use serde::Serialize;
 
-use crate::{ApplyLock, Clock, Engine, Files, InstallReport, InstalledFile, KeyboxVerdict, KeystoreConfig, Log, ReplayError, Store, Verifier};
+use crate::{ApplyLock, Clock, Engine, Files, InstallReport, InstalledFile, Journal, KeyboxVerdict, KeystoreConfig, Log, ReplayError, Store, Verifier};
 
 /// When `install_keybox` replaces the installed keybox.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,7 +228,7 @@ impl Engine {
         let indices = verdict.keys_to_write();
         let dropped_keys = verdict.keys.len() - indices.len();
         let rendered = document.select_keys(&indices).render();
-        Files::create_directory(&self.layout.tricky_store(), KeystoreConfig::DIRECTORY_MODE)?;
+        Journal::create_directory(&self.store, &self.layout.tricky_store(), KeystoreConfig::DIRECTORY_MODE)?;
         let sha256 = Files::sha256(rendered.as_bytes());
         let changed = current.as_deref() != Some(rendered.as_bytes());
         if changed {
@@ -236,7 +236,7 @@ impl Engine {
             if let Some(previous) = &current {
                 Files::write_atomic(&self.store.previous_keybox(), previous, Store::FILE_MODE)?;
             }
-            Files::write_atomic(&path, rendered.as_bytes(), KeystoreConfig::KEYBOX_MODE)?;
+            Journal::write(&self.store, &path, rendered.as_bytes(), KeystoreConfig::KEYBOX_MODE)?;
             self.log.info(format!("installed a keybox: {} of {} key(s) usable now, {dropped_keys} left out", verdict.usable_keys(), verdict.keys.len()));
         }
         self.update_state(&lock, |state| {
@@ -266,7 +266,7 @@ impl Engine {
         let rendered = document.render();
         self.store.create()?;
         Files::write_atomic(&self.store.previous_keybox(), &bytes, Store::FILE_MODE)?;
-        Files::write_atomic(&path, rendered.as_bytes(), KeystoreConfig::KEYBOX_MODE)?;
+        Journal::write(&self.store, &path, rendered.as_bytes(), KeystoreConfig::KEYBOX_MODE)?;
         let sha256 = Files::sha256(rendered.as_bytes());
         self.update_state(lock, |state| {
             if let Some(installed) = &mut state.keybox {

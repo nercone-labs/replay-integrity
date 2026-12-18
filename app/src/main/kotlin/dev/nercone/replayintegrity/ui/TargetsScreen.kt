@@ -34,7 +34,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import dev.nercone.replayintegrity.R
-import dev.nercone.replayintegrity.config.Settings
 import dev.nercone.replayintegrity.engine.EngineSettings
 import dev.nercone.replayintegrity.engine.Target
 import dev.nercone.replayintegrity.engine.TargetMode
@@ -49,7 +48,7 @@ object TargetsScreen {
     @Composable
     fun Content(data: ScreenData, model: AppViewModel) {
         val state = data.state
-        val settings = data.settings
+        val preferences = data.preferences
         LaunchedEffect(Unit) { model.loadApps() }
         var query by rememberSaveable { mutableStateOf("") }
         val targets = state.status?.targets?.targets.orEmpty()
@@ -62,7 +61,7 @@ object TargetsScreen {
         val extra = Widgets.SPACING - gap
         Widgets.Screen(spacing = gap) {
             notices(data, model, extra)
-            item(key = "rules") { Box(Modifier.padding(bottom = extra)) { Rules(settings, model) } }
+            item(key = "rules") { Box(Modifier.padding(bottom = extra)) { Rules(preferences.settings, data.editable, model) } }
             item(key = "header") {
                 Column(Modifier.padding(bottom = extra), verticalArrangement = Arrangement.spacedBy(Widgets.SPACING)) {
                     Widgets.Header(pluralStringResource(R.plurals.targets_current, targets.size, targets.size))
@@ -80,13 +79,13 @@ object TargetsScreen {
                     }
                 }
             }
-            itemsIndexed(shown, key = { _, target -> target.packageName }) { index, target -> TargetItem(index, shown.size, target, state.apps, settings, model) }
+            itemsIndexed(shown, key = { _, target -> target.packageName }) { index, target -> TargetItem(index, shown.size, target, state.apps, preferences.licensedPackages, data.editable, model) }
         }
     }
 
     /** The rules that decide the list: which applications, how their keys are handled, and the packages added or left out. */
     @Composable
-    fun Rules(settings: Settings.Values, model: AppViewModel) {
+    fun Rules(settings: EngineSettings, editable: Boolean, model: AppViewModel) {
         Widgets.Section(stringResource(R.string.targets_rules)) {
             Widgets.ChoiceItem(
                 0, 5,
@@ -94,7 +93,8 @@ object TargetsScreen {
                 options = TargetScope.entries,
                 selected = settings.targetScope,
                 describe = { Labels.targetScope(it) },
-                onSelect = { scope -> model.configure { it.copy(targetScope = scope) } },
+                onSelect = { scope -> model.configureEngine { it.copy(targetScope = scope) } },
+                enabled = editable,
                 icon = Icons.Default.Apps,
                 description = stringResource(R.string.targets_scope_help),
             )
@@ -104,7 +104,8 @@ object TargetsScreen {
                 options = TargetMode.entries,
                 selected = settings.targetMode,
                 describe = { Labels.targetMode(it) },
-                onSelect = { mode -> model.configure { it.copy(targetMode = mode) } },
+                onSelect = { mode -> model.configureEngine { it.copy(targetMode = mode) } },
+                enabled = editable,
                 icon = Icons.Default.Key,
                 description = stringResource(R.string.targets_mode_help),
             )
@@ -114,7 +115,8 @@ object TargetsScreen {
                 options = TargetMode.entries,
                 selected = settings.playTargetMode,
                 describe = { Labels.targetMode(it) },
-                onSelect = { mode -> model.configure { it.copy(playTargetMode = mode) } },
+                onSelect = { mode -> model.configureEngine { it.copy(playTargetMode = mode) } },
+                enabled = editable,
                 icon = Icons.Default.Shop,
                 description = stringResource(R.string.targets_play_mode_help),
             )
@@ -125,9 +127,10 @@ object TargetsScreen {
                 label = stringResource(R.string.settings_package),
                 help = stringResource(R.string.targets_extra_help),
                 validate = { EngineSettings.isPackageName(it) },
-                onAdd = { name -> model.configure { it.copy(extraPackages = (it.extraPackages + name).distinct()) } },
-                onRemove = { name -> model.configure { it.copy(extraPackages = it.extraPackages - name) } },
+                onAdd = { name -> model.configureEngine { it.copy(extraPackages = (it.extraPackages + name).distinct()) } },
+                onRemove = { name -> model.configureEngine { it.copy(extraPackages = it.extraPackages - name) } },
                 icon = Icons.Default.AddCircleOutline,
+                enabled = editable,
             )
             Widgets.StringListItem(
                 4, 5,
@@ -136,9 +139,10 @@ object TargetsScreen {
                 label = stringResource(R.string.settings_package),
                 help = stringResource(R.string.targets_excluded_help),
                 validate = { EngineSettings.isPackageName(it) && it !in ALWAYS },
-                onAdd = { name -> model.configure { it.copy(excludedPackages = (it.excludedPackages + name).distinct()) } },
-                onRemove = { name -> model.configure { it.copy(excludedPackages = it.excludedPackages - name) } },
+                onAdd = { name -> model.configureEngine { it.copy(excludedPackages = (it.excludedPackages + name).distinct()) } },
+                onRemove = { name -> model.configureEngine { it.copy(excludedPackages = it.excludedPackages - name) } },
                 icon = Icons.Default.RemoveCircleOutline,
+                enabled = editable,
             )
         }
     }
@@ -149,11 +153,11 @@ object TargetsScreen {
      * take the confirmation back.
      */
     @Composable
-    fun TargetItem(index: Int, count: Int, target: Target, apps: Map<String, InstalledApp>?, settings: Settings.Values, model: AppViewModel) {
+    fun TargetItem(index: Int, count: Int, target: Target, apps: Map<String, InstalledApp>?, licensed: List<String>, editable: Boolean, model: AppViewModel) {
         val app = apps?.get(target.packageName)
         val always = target.packageName in ALWAYS
-        val unlicensed = app != null && Licensing.mayBeUnlicensed(app, settings.licensedPackages)
-        val confirmed = app != null && target.packageName in settings.licensedPackages && Licensing.mayBeUnlicensed(app, emptyList())
+        val unlicensed = app != null && Licensing.mayBeUnlicensed(app, licensed)
+        val confirmed = app != null && target.packageName in licensed && Licensing.mayBeUnlicensed(app, emptyList())
         var asking by rememberSaveable { mutableStateOf(false) }
         Widgets.Item(
             index, count,
@@ -174,7 +178,7 @@ object TargetsScreen {
             trailing = if (always) {
                 null
             } else {
-                { IconButton(onClick = { model.exclude(target.packageName, true) }) { Icon(Icons.Default.Block, stringResource(R.string.target_exclude)) } }
+                { IconButton(enabled = editable, onClick = { model.exclude(target.packageName, true) }) { Icon(Icons.Default.Block, stringResource(R.string.target_exclude)) } }
             },
             onClick = if (unlicensed || confirmed) ({ asking = true }) else null,
         )

@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 pub enum CommandError {
     /// The program could not be started.
     Spawn { program: String, source: io::Error },
+    /// The file that collects an output of the program could not be created, in `directory`
+    /// (`std::env::temp_dir`, which is `TMPDIR` when it is set).
+    Scratch { directory: String, source: io::Error },
     /// The program ran but reported a failure.
     Failed { command: String, status: Option<i32>, output: String },
 }
@@ -20,6 +23,7 @@ impl fmt::Display for CommandError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CommandError::Spawn { program, source } => write!(formatter, "cannot run {program}: {source}"),
+            CommandError::Scratch { directory, source } => write!(formatter, "cannot create a file for the output of a command in {directory}: {source}"),
             CommandError::Failed { command, status, output } => {
                 let status = status.map_or_else(|| "no status".to_string(), |code| format!("status {code}"));
                 write!(formatter, "{command} exited with {status}: {}", output.trim())
@@ -89,8 +93,9 @@ impl SystemCommand {
         let program = command.get_program().to_string_lossy().into_owned();
         let line = SystemCommand::command_line(command.get_program(), &command.get_args().collect::<Vec<_>>());
         let spawn = |source| CommandError::Spawn { program: program.clone(), source };
-        let mut stdout = SystemCommand::scratch_file().map_err(spawn)?;
-        let mut stderr = SystemCommand::scratch_file().map_err(spawn)?;
+        let scratch = |source| CommandError::Scratch { directory: std::env::temp_dir().display().to_string(), source };
+        let mut stdout = SystemCommand::scratch_file().map_err(scratch)?;
+        let mut stderr = SystemCommand::scratch_file().map_err(scratch)?;
         let mut child =
             command.stdin(Stdio::null()).stdout(stdout.try_clone().map_err(spawn)?).stderr(stderr.try_clone().map_err(spawn)?).spawn().map_err(spawn)?;
         let started = Instant::now();

@@ -1,3 +1,4 @@
+import java.io.ByteArrayOutputStream
 import org.gradle.internal.os.OperatingSystem
 
 plugins {
@@ -11,28 +12,75 @@ plugins {
  * with the LLVM toolchain of the NDK. The executable is packaged as `libreplay-integrity.so` so that
  * the package installer extracts it into the native library directory, the one place from
  * which an application may execute its own files.
+ *
+ * C and C++ code of dependencies (BoringSSL) is compiled with the clang of the NDK too, for the
+ * minimum API level, and bindgen is given the same versioned target, which NDK 30 requires. The
+ * C++ runtime that BoringSSL needs is linked statically: the engine runs as an executable outside
+ * the application, where no `libc++_shared.so` is on the library path, and Android offers no libc++
+ * to applications. The NDK's `libc++.a` of the API level is a linker script that names the static
+ * runtime and its ABI library (`-lc++_static -lc++abi`), and the NDK's clang searches its directory
+ * already; it is named exactly (`+verbatim`) and left to the linker (`-bundle`), as Rust cannot
+ * bundle a linker script into a library.
  */
 abstract class CargoBuild : DefaultTask() {
     @get:Input abstract val cargo: Property<String>
     @get:Input abstract val abi: Property<String>
     @get:Input abstract val target: Property<String>
-    @get:Input abstract val linker: Property<String>
+    /** The prefix of the NDK's clang for the target, with the API level (`aarch64-linux-android33`). */
+    @get:Input abstract val clangTarget: Property<String>
+    /** The directory of the NDK's LLVM tools (`toolchains/llvm/prebuilt/<host>/bin`). */
+    @get:Input abstract val toolchain: Property<String>
+    @get:Input abstract val ndk: Property<String>
     @get:Internal abstract val workspace: DirectoryProperty
     @get:InputFiles abstract val sources: ConfigurableFileCollection
     @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
 
     @get:Inject abstract val execOperations: ExecOperations
 
+    /**
+     * Fails unless `executable` needs only libraries that Android offers every process: the engine
+     * runs outside the application, where the libraries an APK carries are not on the library path,
+     * so that a dependency on one (such as `libc++_shared.so`) would only show on a device, where
+     * the engine could not start at all.
+     */
+    fun requireSystemLibrariesOnly(executable: File, readelf: File) {
+        val output = ByteArrayOutputStream()
+        execOperations.exec {
+            commandLine(readelf.absolutePath, "--dynamic", executable.absolutePath)
+            standardOutput = output
+        }
+        val needed = Regex("""\(NEEDED\)\s+Shared library: \[([^\]]+)]""").findAll(output.toString()).map { it.groupValues[1] }.toList()
+        val foreign = needed - SYSTEM_LIBRARIES
+        check(foreign.isEmpty()) { "${executable.name} needs libraries that Android does not offer: ${foreign.joinToString()}" }
+    }
+
+    companion object {
+        /** The libraries of the NDK's stable system API that the engine may need. */
+        val SYSTEM_LIBRARIES = setOf("libc.so", "libdl.so", "libm.so", "liblog.so")
+    }
+
     @TaskAction
     fun build() {
         val triple = target.get()
-        val variable = "CARGO_TARGET_" + triple.uppercase().replace('-', '_') + "_LINKER"
+        val windows = OperatingSystem.current().isWindows
+        val tools = File(toolchain.get())
+        val clang = tools.resolve(clangTarget.get() + "-clang" + if (windows) ".cmd" else "").absolutePath
+        val clangxx = tools.resolve(clangTarget.get() + "-clang++" + if (windows) ".cmd" else "").absolutePath
+        val archiver = tools.resolve("llvm-ar" + if (windows) ".exe" else "").absolutePath
+        val underscored = triple.replace('-', '_')
         execOperations.exec {
             workingDir = workspace.get().asFile
-            environment(variable, linker.get())
+            environment("CARGO_TARGET_" + underscored.uppercase() + "_LINKER", clang)
+            environment("CC_$underscored", clang)
+            environment("CXX_$underscored", clangxx)
+            environment("AR_$underscored", archiver)
+            environment("ANDROID_NDK_HOME", ndk.get())
+            environment("BINDGEN_EXTRA_CLANG_ARGS_$underscored", "--target=" + clangTarget.get())
+            environment("BORING_BSSL_RUST_CPPLIB_$underscored", "static:-bundle,+verbatim=libc++.a")
             commandLine(cargo.get(), "build", "--release", "--locked", "-p", "replay-integrity", "--target", triple)
         }
         val executable = workspace.get().file("target/$triple/release/replay-integrity").asFile
+        requireSystemLibrariesOnly(executable, tools.resolve("llvm-readelf" + if (windows) ".exe" else ""))
         // Emptied first, so that an engine of another name (an earlier one) is never packaged too.
         val directory = outputDirectory.get().dir(abi.get()).asFile
         directory.deleteRecursively()
@@ -112,10 +160,9 @@ val cargoTasks = abis.map { (abi, triple) ->
         cargo.set(cargoExecutable)
         this.abi.set(abi)
         target.set(triple)
-        linker.set(androidComponents.sdkComponents.ndkDirectory.map { ndk ->
-            val suffix = if (OperatingSystem.current().isWindows) ".cmd" else ""
-            ndk.file("toolchains/llvm/prebuilt/$hostTag/bin/${clangPrefix.getValue(triple)}$minimumSdk-clang$suffix").asFile.absolutePath
-        })
+        clangTarget.set("${clangPrefix.getValue(triple)}$minimumSdk")
+        toolchain.set(androidComponents.sdkComponents.ndkDirectory.map { it.dir("toolchains/llvm/prebuilt/$hostTag/bin").asFile.absolutePath })
+        ndk.set(androidComponents.sdkComponents.ndkDirectory.map { it.asFile.absolutePath })
         workspace.set(workspaceDirectory)
         sources.from(workspaceDirectory.dir("crates"), workspaceDirectory.file("Cargo.toml"), workspaceDirectory.file("Cargo.lock"))
         outputDirectory.set(layout.buildDirectory.dir("rust/$abi"))

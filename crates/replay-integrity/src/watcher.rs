@@ -2,13 +2,12 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use android::{ControlGroup, ProcessInfo};
 use serde::Serialize;
 
-use crate::{Layout, ReplayError, Store};
+use crate::{Daemon, Layout, ReplayError, Store};
 
 /// The process that keeps `target.txt` current while the system runs: it waits for the package
 /// manager to rewrite `/data/system/packages.list`, which it does whenever a package is
@@ -36,7 +35,8 @@ pub struct PackageWatcher {
 pub enum WatchReport {
     /// Another watcher holds the lock.
     AlreadyRunning { pid: Option<u32> },
-    /// The application is uninstalled: the boot hook was removed.
+    /// The application is uninstalled: the device was restored (`Engine::uninstall`), or, when
+    /// that failed, is restored at the next boot.
     Uninstalled,
     /// The boot hook was removed, which turns the watcher off.
     Stopped,
@@ -145,16 +145,7 @@ impl PackageWatcher {
             return Ok(false);
         }
         let executable = Store::new(&self.layout).executable();
-        Command::new(&executable)
-            .args(self.arguments(package))
-            .current_dir("/")
-            // No process group of its own here: `detach` makes a session, which `setsid` refuses
-            // to a process-group leader (EPERM), and a session gives it a group of its own anyway.
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| ReplayError::io_at("start", &executable, error))?;
+        Daemon::spawn_from(&executable, &self.arguments(package))?;
         Ok(true)
     }
 

@@ -90,14 +90,18 @@ established on a device, and the `INTEGRITY` protection removes them if it is.
   valid when the key was made: the validity periods then tell nothing, and only the other problems
   count (`PersistedKey::is_unusable`).
 - **The status list for the boot hook.** `WhenUnusable` needs revocation, and the boot hook runs
-  without the application. `apply` saves the list it is given (`Store::status_list`) when it parses;
-  runs given none judge with that copy. A copy misses later revocations, which only keeps keys.
+  without the network. `apply` saves the list a refresh downloaded (`Store::status_list`) when it
+  parses; every other run judges with that copy. A copy misses later revocations, which only keeps
+  keys.
 - **Kept keys stay visible and removable.** `ApplyReport::outdated_keys_kept` counts them, and
-  `remove-key --uid --alias` (`Engine::remove_key`) removes one the settings keep, through the
-  keystore as a repair would, under the lock of `apply`; it refuses a key that is not outdated.
+  `keys remove --uid --alias` (`Engine::remove_key_now`, then `Engine::remove_key`) removes one the
+  settings keep, through the keystore as a repair would, under the lock of the operations and of
+  `apply`; it refuses a key that is not outdated. The file is copied to the journal first, but the
+  key of the device's secure hardware under the same alias is not restored with it (see
+  [engine.md](engine.md), "The journal").
 
-The application groups these settings, with the keybox policy, the targets and the restarts, into
-three protections; see [application.md](application.md).
+These settings are grouped, with the keybox policy, the targets and the restarts, into three
+protections; see [application.md](application.md), "The protections".
 
 ## Removing a key: the device's own key under its alias
 

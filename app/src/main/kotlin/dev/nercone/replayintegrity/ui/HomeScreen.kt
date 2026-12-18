@@ -23,7 +23,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.nercone.replayintegrity.R
-import dev.nercone.replayintegrity.config.Settings
+import dev.nercone.replayintegrity.engine.Preferences
 import dev.nercone.replayintegrity.engine.StatusReport
 import dev.nercone.replayintegrity.ui.Notices.notices
 
@@ -40,14 +40,14 @@ object HomeScreen {
      * keeps it valid yet, whatever is in place. Every piece STRONG needs being in place is
      * `READY` only when nothing in the checklist warns that it may not hold (`cautions`).
      */
-    fun condition(state: UiState, settings: Settings.Values): Condition = when {
+    fun condition(state: UiState): Condition = when {
         !state.ready -> Condition.PREPARING
         state.privilege != null && state.privilege.privilege == null -> Condition.NO_PRIVILEGE
         state.statusError?.restricted == true -> Condition.RESTRICTED
         state.statusError != null -> Condition.UNREADABLE
         state.status == null -> Condition.CHECKING
         state.status.missingCapabilities.isNotEmpty() -> Condition.RESTRICTED
-        !settings.applied -> Condition.NOT_SET_UP
+        !state.status.setUp -> Condition.NOT_SET_UP
         state.status.strongReady && cautions(state.status) -> Condition.CAUTION
         state.status.strongReady -> Condition.READY
         else -> Condition.ATTENTION
@@ -69,8 +69,7 @@ object HomeScreen {
     @Composable
     fun Content(data: ScreenData, model: AppViewModel, navigator: ReplayApp.Navigator) {
         val state = data.state
-        val settings = data.settings
-        val condition = condition(state, settings)
+        val condition = condition(state)
         val status = state.status
         // The installers of the targets, for the licensing check of the checklist.
         LaunchedEffect(Unit) { model.loadApps(reload = true) }
@@ -78,14 +77,14 @@ object HomeScreen {
             notices(data, model)
             val main: @Composable () -> Unit = {
                 Column(verticalArrangement = Arrangement.spacedBy(Widgets.SPACING)) {
-                    Verdict(condition, state, settings, model)
+                    Verdict(condition, state, model)
                     if (condition == Condition.NO_PRIVILEGE) state.privilege?.let { Privileges.Setup(it, onGrant = model::grantShizuku, onRecheck = model::recheck) }
-                    Details(state, settings, model, onSettings = { page -> navigator.open(ReplayApp.Destination.SETTINGS, page) })
+                    Details(state, model, onSettings = { page -> navigator.open(ReplayApp.Destination.SETTINGS, page) })
                 }
             }
             val side: @Composable () -> Unit = {
                 Column(verticalArrangement = Arrangement.spacedBy(Widgets.SPACING)) {
-                    if (status != null) Checklist.Content(status, settings, state.apps, navigator)
+                    if (status != null) Checklist.Content(status, state.apps, navigator)
                     Device(status?.firstApiLevel)
                 }
             }
@@ -105,9 +104,10 @@ object HomeScreen {
 
     /** The verdict: how the device stands, what to do about it, and the actions that do it. */
     @Composable
-    fun Verdict(condition: Condition, state: UiState, settings: Settings.Values, model: AppViewModel) {
+    fun Verdict(condition: Condition, state: UiState, model: AppViewModel) {
         val mood = mood(condition)
-        val actions = actions(condition, state, settings, model)
+        val setUp = state.status?.setUp == true
+        val actions = actions(condition, state, model)
         Widgets.Hero(
             mood = mood,
             busy = state.operation != null || condition == Condition.PREPARING || condition == Condition.CHECKING,
@@ -115,7 +115,7 @@ object HomeScreen {
             text = state.operation?.let { Labels.operation(it) } ?: stringResource(description(condition)),
             detail = state.statusError?.takeIf { condition == Condition.UNREADABLE }?.text,
             actions = actions,
-            help = if (actions.size > 1) stringResource(if (settings.applied) R.string.actions_help else R.string.actions_help_first) else null,
+            help = if (actions.size > 1) stringResource(if (setUp) R.string.actions_help else R.string.actions_help_first) else null,
         ) { color ->
             Icon(if (mood == Widgets.Mood.GOOD) Icons.Default.VerifiedUser else Icons.Default.Warning, null, tint = color, modifier = Modifier.size(36.dp))
         }
@@ -128,11 +128,11 @@ object HomeScreen {
     }
 
     @Composable
-    fun actions(condition: Condition, state: UiState, settings: Settings.Values, model: AppViewModel): List<Widgets.Action> = when (condition) {
+    fun actions(condition: Condition, state: UiState, model: AppViewModel): List<Widgets.Action> = when (condition) {
         Condition.NO_PRIVILEGE, Condition.PREPARING -> emptyList()
         Condition.UNREADABLE, Condition.RESTRICTED -> listOf(Widgets.Action(stringResource(R.string.check_again), Icons.Default.Refresh, state.operation == null, model::recheck))
         else -> listOf(
-            Widgets.Action(stringResource(if (settings.applied) R.string.action_refresh else R.string.action_set_up), Icons.Default.Refresh, state.idle, model::refresh),
+            Widgets.Action(stringResource(if (state.status?.setUp == true) R.string.action_refresh else R.string.action_set_up), Icons.Default.Refresh, state.idle, model::refresh),
             Widgets.Action(stringResource(R.string.action_repair), Icons.Default.Build, state.idle && state.status != null, model::repair),
         )
     }
@@ -162,8 +162,9 @@ object HomeScreen {
     }
 
     @Composable
-    fun Details(state: UiState, settings: Settings.Values, model: AppViewModel, onSettings: (SettingsScreen.Page) -> Unit) {
+    fun Details(state: UiState, model: AppViewModel, onSettings: (SettingsScreen.Page) -> Unit) {
         val status = state.status
+        val refresh = (status?.preferences ?: Preferences()).refresh
         val items = buildList<@Composable (Int, Int) -> Unit> {
             add { index, count ->
                 val managers = status?.rootManagers.orEmpty()
@@ -179,15 +180,15 @@ object HomeScreen {
                 )
             }
             add { index, count ->
-                val last = settings.lastRefreshAt
+                val last = status?.lastRefresh
                 Widgets.Item(
                     index, count,
                     headline = stringResource(R.string.detail_last_refresh),
                     supporting = when {
                         last == null -> stringResource(R.string.never)
-                        settings.lastRefreshProblems.isEmpty() -> Labels.relative(last)
-                        else -> pluralStringResource(R.plurals.last_refresh_problems, settings.lastRefreshProblems.size, Labels.relative(last), settings.lastRefreshProblems.size)
-                    } + "\n" + if (settings.refreshHours == 0) stringResource(R.string.refresh_off) else pluralStringResource(R.plurals.refresh_every, settings.refreshHours, settings.refreshHours),
+                        last.problems.isEmpty() -> Labels.relative(last.at)
+                        else -> pluralStringResource(R.plurals.last_refresh_problems, last.problems.size, Labels.relative(last.at), last.problems.size)
+                    } + "\n" + if (refresh.hours == 0) stringResource(R.string.refresh_off) else pluralStringResource(R.plurals.refresh_every, refresh.hours, refresh.hours),
                     icon = Icons.Default.Schedule,
                     onClick = { onSettings(SettingsScreen.Page.REFRESH) },
                 )

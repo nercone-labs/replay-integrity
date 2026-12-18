@@ -17,13 +17,19 @@ mod fingerprint;
 mod hook;
 mod keybox;
 mod keys;
+mod migrate;
 mod modules;
+mod operations;
 mod status;
 mod targets;
+mod uninstall;
 
 pub use apply::{ApplyMode, ApplyReport, BootReport};
 pub use keybox::{Declined, KeyboxCandidate, KeyboxPolicy};
+pub use migrate::{LegacySettings, MigrationReport};
+pub use operations::{ChosenFile, RefreshReport, RepairReport, ScheduledRefresh};
 pub use status::StatusReport;
+pub use uninstall::UninstallReport;
 
 use android::{Capability, ProcessCapabilities};
 use attestation::StatusList;
@@ -60,13 +66,17 @@ pub struct Engine {
     /// How many keys under the alias of a stale key the keystore deletes at most
     /// (`Engine::DEFAULT_STALE_KEY_DELETIONS`).
     pub stale_key_deletions: usize,
+    /// The application the engine belongs to (`Engine::DEFAULT_PACKAGE`): the boot hook removes
+    /// the engine once it is uninstalled.
+    pub package: String,
 }
 
 impl Engine {
     /// The capabilities the engine uses. Running as uid 0 does not imply them: a root manager
     /// can drop them (the "Restrict" policy of Magisk drops every one).
     pub const CAPABILITIES: [Capability; 3] = [
-        // Downloaded files are read from the private directory of the application.
+        // The files the user chose, and the settings document of an earlier version, are read
+        // from the private directory of the application.
         Capability::DAC_READ_SEARCH,
         // The Play processes and the keystore daemon of other users are ended.
         Capability::KILL,
@@ -84,11 +94,20 @@ impl Engine {
     /// levels are not read in its place: they are the vendor API level of the chipset, which on
     /// a device with a frozen vendor image can be older than the device itself.
     pub const FIRST_API_LEVEL_PROPERTY: &'static str = "ro.product.first_api_level";
+    /// The package of the application.
+    pub const DEFAULT_PACKAGE: &'static str = "dev.nercone.replayintegrity";
 
     pub fn new(layout: Layout) -> Engine {
         let store = Store::new(&layout);
         let log = store.log();
-        Engine { config: KeystoreConfig::new(&layout), store, log, layout, stale_key_deletions: Engine::DEFAULT_STALE_KEY_DELETIONS }
+        Engine {
+            config: KeystoreConfig::new(&layout),
+            store,
+            log,
+            layout,
+            stale_key_deletions: Engine::DEFAULT_STALE_KEY_DELETIONS,
+            package: Engine::DEFAULT_PACKAGE.to_string(),
+        }
     }
 
     /// The clock of the system, with a warning when it is before the Unix epoch: the validity of
@@ -121,11 +140,10 @@ impl Engine {
     }
 
     /// The certificate status list that keyboxes and persisted keys are judged with: `json`, or
-    /// else the copy `apply` saved (`Store::status_list`). The application may have none to
-    /// give (it cannot download it, and the system cleared its cache), and the boot hook is
-    /// given none; a keybox must not then look unrevoked when the engine knows better. A copy
-    /// may miss later revocations, which only keeps keys. An invalid `json` falls back to the
-    /// copy as well. Without either, revocation is not checked, and the verdicts say so.
+    /// else the copy `apply` saved (`Store::status_list`). A download may fail, and the boot
+    /// hook and the commands that download nothing are given none; a keybox must not then look
+    /// unrevoked when the engine knows better. A copy may miss later revocations, which only
+    /// keeps keys. An invalid `json` falls back to the copy as well. Without either, revocation is not checked, and the verdicts say so.
     pub fn status_list(&mut self, json: Option<&str>) -> Option<StatusList> {
         self.parse_status_list(json).or_else(|| {
             let saved = self.store.status_list();

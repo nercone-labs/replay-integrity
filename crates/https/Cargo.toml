@@ -1,0 +1,12 @@
+[package]
+name = "https"
+description = "A small HTTPS client: HTTP/1.1 GET (RFC 9110, RFC 9112) over TLS from BoringSSL, verified against a system's trusted certificates, with limits on time and size"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+boring.workspace = true

@@ -21,7 +21,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import dev.nercone.replayintegrity.R
-import dev.nercone.replayintegrity.config.Settings
 import dev.nercone.replayintegrity.engine.Component
 import dev.nercone.replayintegrity.engine.ComponentState
 import dev.nercone.replayintegrity.engine.Flavor
@@ -44,8 +43,8 @@ object Checklist {
     )
 
     @Composable
-    fun Content(status: StatusReport, settings: Settings.Values, apps: Map<String, InstalledApp>?, navigator: ReplayApp.Navigator) {
-        val checks = checks(status, settings, apps)
+    fun Content(status: StatusReport, apps: Map<String, InstalledApp>?, navigator: ReplayApp.Navigator) {
+        val checks = checks(status, apps)
         Widgets.Section(stringResource(R.string.checklist_title)) {
             checks.forEachIndexed { index, check ->
                 Widgets.Item(
@@ -63,7 +62,7 @@ object Checklist {
 
     /** The checks, the failing ones first, so that what keeps STRONG away is seen without scrolling. */
     @Composable
-    fun checks(status: StatusReport, settings: Settings.Values, apps: Map<String, InstalledApp>? = null): List<Check> = buildList {
+    fun checks(status: StatusReport, apps: Map<String, InstalledApp>? = null): List<Check> = buildList {
         Component.entries.forEach { component -> add(component(component, status.component(component))) }
         add(zygisk(status))
         add(keybox(status.keybox))
@@ -72,8 +71,8 @@ object Checklist {
         add(keys(status))
         add(daemon(status))
         if (status.conflicts.isNotEmpty() || status.rootManagers.size > 1) add(conflicts(status))
-        add(boot(status, settings))
-        Licensing.unlicensed(status.targets?.targets.orEmpty(), apps, settings.licensedPackages)?.let { add(licensing(it)) }
+        add(boot(status))
+        Licensing.unlicensed(status.targets?.targets.orEmpty(), apps, status.preferences.licensedPackages)?.let { add(licensing(it)) }
     }.sortedBy { if (it.level == Level.ERROR) 0 else 1 }
 
     @Composable
@@ -205,15 +204,16 @@ object Checklist {
     }
 
     @Composable
-    fun boot(status: StatusReport, settings: Settings.Values): Check {
+    fun boot(status: StatusReport): Check {
         val hook = status.bootHook
+        val preferences = status.preferences
         val (level, text) = when {
-            settings.bootHook && hook.installed ->
+            preferences.bootHook && hook.installed ->
                 Level.OK to (status.bootedAt?.let { stringResource(R.string.boot_hook_ran, Labels.rootManagers(hook.managers), Labels.dateTime(it)) }
                     ?: stringResource(R.string.boot_hook_installed, Labels.rootManagers(hook.managers)))
-            settings.bootHook && hook.managers.isEmpty() -> Level.WARNING to stringResource(R.string.boot_hook_unsupported)
-            settings.bootHook && settings.applied -> Level.WARNING to stringResource(R.string.boot_hook_pending)
-            settings.repairAfterBoot -> Level.NEUTRAL to stringResource(R.string.boot_application_only)
+            preferences.bootHook && hook.managers.isEmpty() -> Level.WARNING to stringResource(R.string.boot_hook_unsupported)
+            preferences.bootHook && status.setUp -> Level.WARNING to stringResource(R.string.boot_hook_pending)
+            preferences.repairAfterBoot -> Level.NEUTRAL to stringResource(R.string.boot_application_only)
             else -> Level.WARNING to stringResource(R.string.boot_off)
         }
         return Check(Icons.Default.PowerSettingsNew, level, stringResource(R.string.check_boot), text, ReplayApp.Destination.SETTINGS, SettingsScreen.Page.APPLYING)

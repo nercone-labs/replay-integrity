@@ -1,6 +1,6 @@
 use android::PackageManager;
 
-use crate::{ApplyLock, Engine, Files, KeystoreConfig, ReplayError, Settings, TargetList};
+use crate::{ApplyLock, Engine, Files, Journal, KeystoreConfig, ReplayError, Settings, TargetList};
 
 impl Engine {
     /// Builds `target.txt` from the installed packages and `settings` (`write_targets`), under the
@@ -18,8 +18,8 @@ impl Engine {
     pub fn write_targets(&mut self, _lock: &ApplyLock, settings: &Settings) -> Result<TargetList, ReplayError> {
         let (installed, third_party) = self.installed_packages()?;
         let list = TargetList::build(&installed, &third_party, settings);
-        Files::create_directory(&self.layout.tricky_store(), KeystoreConfig::DIRECTORY_MODE)?;
-        if Files::write_if_changed(&self.config.target(), list.render().as_bytes(), KeystoreConfig::CONFIG_MODE)? {
+        Journal::create_directory(&self.store, &self.layout.tricky_store(), KeystoreConfig::DIRECTORY_MODE)?;
+        if Journal::write(&self.store, &self.config.target(), list.render().as_bytes(), KeystoreConfig::CONFIG_MODE)? {
             self.log.info(format!("target.txt now lists {} package(s)", list.targets.len()));
         }
         Ok(list)
