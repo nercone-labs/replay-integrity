@@ -1,0 +1,9 @@
+[package]
+name = "cbor"
+description = "A decoder of Concise Binary Object Representation (CBOR, RFC 8949) data items"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true

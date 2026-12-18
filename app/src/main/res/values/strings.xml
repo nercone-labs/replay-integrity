@@ -271,7 +271,7 @@
     <string name="keybox_format_base64">base64</string>
     <string name="keybox_format_gzip">gzip</string>
     <string name="keybox_format_zip">zip</string>
-    <string name="settings_keybox_sources_help">Tried in order until one installs or is kept; a keybox is installed only when it is at least as good as the installed one. A source may serve the keybox as XML, base64, gzip or a zip of one file. Leave the format on Auto, which detects it; set a format only for a source Auto cannot make sense of. Turn on lenient only for a source known to serve broken XML markup: its keys are then recovered from the damaged document. A strict source that serves a broken keybox is skipped.</string>
+    <string name="settings_keybox_sources_help">The keyboxes of every source are downloaded and checked together, and the best is installed: the one with a usable EC key, approved provisioning information with the newest security patch, and the most usable keys, then the newest. It replaces the installed keybox only when it is at least as good. A source may serve one keybox as XML, base64, gzip or a zip of one file, or a list of keyboxes (keys.json), whose keyboxes that its mirror does not know to be revoked, expired or broken are checked. Leave the format on Auto, which detects it; set a format only for a source Auto cannot make sense of. Turn on lenient only for a source known to serve broken XML markup: its keys are then recovered from the damaged document. A strict source that serves a broken keybox is skipped.</string>
     <string name="settings_fingerprint_url">Fingerprint URL</string>
     <string name="settings_sources_reset">Use the default sources</string>
     <string name="settings_sources_reset_help">The keybox and fingerprint sources of AlwaysStrong.</string>
@@ -461,5 +461,29 @@
     <plurals name="refresh_every">
         <item quantity="one">Refreshed every hour</item>
         <item quantity="other">Refreshed every %1$d hours</item>
+    </plurals>
+    <string name="problem_malformed_provisioning">The provisioning information of the chain cannot be read</string>
+    <string name="problem_lost_device">The key was provisioned for a device reported lost</string>
+    <string name="key_issued">Certified on</string>
+    <string name="key_provisioning">Provisioning information</string>
+    <string name="key_provisioning_none">None. A remotely provisioned key always carries it, so this keybox ranks lower.</string>
+    <string name="key_provisioning_manufacturer">Manufacturer: %1$s</string>
+    <string name="key_provisioning_approval">Approval: %1$s</string>
+    <string name="key_provisioning_patch">Security patch at provisioning: %1$s</string>
+    <string name="key_provisioning_boot">Boot state at provisioning: %1$s</string>
+    <string name="keybox_no_provisioning">Usable, but no EC key carries provisioning information, which is unusual</string>
+    <string name="keybox_format_index">List (keys.json)</string>
+    <string name="check_licensing">App licensing</string>
+    <string name="licensing_ok">Every target app was installed from Google Play or confirmed as licensed</string>
+    <string name="licensing_other_installer">Not installed from Google Play (%1$s)</string>
+    <string name="licensing_unknown_installer">Not installed from Google Play</string>
+    <string name="licensing_confirmed">Confirmed as licensed</string>
+    <string name="licensing_dialog_title">Licensing of %1$s</string>
+    <string name="licensing_dialog_text">Play Integrity now gives BASIC and STRONG only to an app installed from a licensed source: Google Play, or Aurora Store signed in with your Google account. An app installed otherwise, such as from Aurora Store\'s anonymous session or as an APK, gets DEVICE only, which looks as if Replay Integrity were not working. Reinstall such an app from Google Play. If you installed it with your own Google account, it is licensed: mark it so, and it is no longer warned of.</string>
+    <string name="licensing_mark">Mark as licensed</string>
+    <string name="licensing_unmark">Warn again</string>
+    <plurals name="licensing_unconfirmed">
+        <item quantity="one">%1$d target app was not installed from Google Play: %2$s. Unless your Google account owns it, it gets DEVICE only, not BASIC or STRONG.</item>
+        <item quantity="other">%1$d target apps were not installed from Google Play: %2$s. Unless your Google account owns them, they get DEVICE only, not BASIC or STRONG.</item>
     </plurals>
 </resources>

@@ -61,11 +61,13 @@ class Settings(context: Context) {
         /** Whether the fingerprint is downloaded and replaced on every refresh. */
         val autoFingerprint: Boolean = true,
         /**
-         * The keybox sources, tried in order until one installs or is kept. Each carries its own
-         * settings (`KeyboxSource`): the URL and whether its keybox is read leniently. A fresh
-         * install starts with the default mirror (`Downloader.DEFAULT_KEYBOX_SOURCES`); the user
-         * can edit it, remove it, or add others. A source serves the keybox as XML, base64, gzip
-         * or a zip of one file, told apart on its own.
+         * The keybox sources. The keyboxes of all of them are downloaded and offered together, and
+         * the engine installs the best (`Replay.offerKeyboxes`). Each carries its own settings
+         * (`KeyboxSource`): the URL, its format and whether its keyboxes are read leniently. A
+         * fresh install starts with the default mirror's list and current keybox
+         * (`Downloader.DEFAULT_KEYBOX_SOURCES`); the user can edit them, remove them, or add
+         * others. A source serves one keybox as XML, base64, gzip or a zip of one file, or a list
+         * of keyboxes (`KeyboxIndex`), told apart on its own.
          */
         val keyboxSources: List<KeyboxSource> = Downloader.DEFAULT_KEYBOX_SOURCES,
         /** Where the fingerprint is downloaded from (a `custom.pif.prop`). */
@@ -117,6 +119,18 @@ class Settings(context: Context) {
         val extraPackages: List<String> = emptyList(),
         /** Installed packages left out of the attestation targets. */
         val excludedPackages: List<String> = emptyList(),
+        /**
+         * Packages the user confirmed as licensed although Google Play did not install them (such
+         * as with Aurora Store signed in): they are no longer warned of (`Licensing`).
+         */
+        val licensedPackages: List<String> = emptyList(),
+        /**
+         * The version of the default keybox sources this document was last migrated to
+         * (`KEYBOX_DEFAULTS`). A document without it was written by an earlier version, and its
+         * sources, if they are exactly that version's defaults, become the current ones once;
+         * after that, sources the user sets to the old defaults stay as they are.
+         */
+        val keyboxDefaults: Int = KEYBOX_DEFAULTS,
         /** Which installed applications are targets besides the Play stack. */
         val targetScope: TargetScope = TargetScope.ALL_APPLICATIONS,
         /** How TEESimulator-RS handles the keys of every target but the Play stack. */
@@ -132,7 +146,7 @@ class Settings(context: Context) {
         /** The problems of the last refresh; empty when it succeeded. */
         val lastRefreshProblems: List<String> = emptyList(),
     ) {
-        /** The keybox sources in the order they are tried, without a URL repeated. */
+        /** The keybox sources in the order their keyboxes are offered, without a URL repeated. */
         fun orderedKeyboxSources(): List<KeyboxSource> = keyboxSources.distinctBy { it.url }
 
         /** When the engine installs a keybox that a refresh downloaded. */
@@ -235,6 +249,8 @@ class Settings(context: Context) {
 
         /** The stored document that could not be read, kept as it is; see [Settings.read]. */
         const val VALUES_CORRUPT = "values.corrupt"
+        /** The version of `Downloader.DEFAULT_KEYBOX_SOURCES`: 2 added the mirror's list of keyboxes. */
+        const val KEYBOX_DEFAULTS = 2
         const val DEFAULT_REFRESH_HOURS = 6
         val REFRESH_CHOICES = listOf(0, 3, 6, 12, 24)
         const val DEFAULT_EXPIRY_MARGIN_HOURS = 48
@@ -245,13 +261,21 @@ class Settings(context: Context) {
         /**
          * Decodes a stored document. A document written before `playTargetMode` existed gave the
          * Play stack `targetMode`; a mode other than automatic was the user's choice, so the Play
-         * stack keeps it, as the engine's `Settings::parse` does.
+         * stack keeps it, as the engine's `Settings::parse` does. Keybox sources of a document of
+         * an earlier version (without `keyboxDefaults`) that are exactly that version's defaults
+         * become the current defaults.
          */
         fun decode(text: String): Values {
             var values = JSON.decodeFromString(Values.serializer(), text)
             val stored = JSON.parseToJsonElement(text).jsonObject
             if ("playTargetMode" !in stored && values.targetMode != TargetMode.AUTO) values = values.copy(playTargetMode = values.targetMode)
             if ("keyboxSources" !in stored) values = values.copy(keyboxSources = keyboxSourcesOf(stored))
+            // The default sources of an earlier version, never changed by the user, are the
+            // defaults of this one: the user chose none of them, so the list joins them. Only
+            // once, so that a user who removes the list later keeps it removed.
+            if ("keyboxDefaults" !in stored && values.keyboxSources == Downloader.LEGACY_DEFAULT_KEYBOX_SOURCES) {
+                values = values.copy(keyboxSources = Downloader.DEFAULT_KEYBOX_SOURCES)
+            }
             return values
         }
 

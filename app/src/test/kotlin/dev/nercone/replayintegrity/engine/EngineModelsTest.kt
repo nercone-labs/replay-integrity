@@ -217,4 +217,16 @@ class EngineModelsTest {
         assertEquals("TrickyStore", modules.single().id)
         assertFalse(modules.single().active)
     }
+
+    @Test
+    fun aKeyboxLacksProvisioningOnlyWhenNoUsableRemotelyProvisionedOrFactoryEcKeyHasIt() {
+        val information = ProvisioningInformation(approval = ProvisioningInformation.APPROVED)
+        fun keybox(vararg keys: KeyVerdict) = KeyboxVerdict(keys.toList(), revocationChecked = true)
+        val ec = KeyVerdict(KeyboxVerdict.ECDSA)
+        assertTrue(keybox(ec).lacksProvisioning)
+        assertFalse(keybox(ec.copy(provisioning = information)).lacksProvisioning)
+        assertFalse("a factory key never carries it", keybox(ec.copy(factory = true)).lacksProvisioning)
+        assertTrue("an RSA key's does not count", keybox(ec, KeyVerdict(KeyboxVerdict.RSA, provisioning = information)).lacksProvisioning)
+        assertFalse("a keybox that cannot reach STRONG is warned of otherwise", keybox(ec.copy(problems = listOf(Problem(kotlinx.serialization.json.buildJsonObject { put("kind", JsonPrimitive("keyMismatch")) })))).lacksProvisioning)
+    }
 }

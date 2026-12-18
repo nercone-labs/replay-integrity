@@ -81,7 +81,7 @@ target).
   boundaries and device IDs are markup too: the result is one keybox without a device ID. `defect` is
   set only when the text is not well-formed XML, which is what makes a daemon read no key.
 - **Recovery is per source.** A source must be marked lenient to be read this way (only the default
-  mirror is, by default); a file the user imports is always read strictly.
+  mirror's two sources are, by default); a file the user imports is always read strictly.
 - **Install the checked keys, not the downloaded text.** `install-keybox` writes `KeyboxDocument::render`
   of the keys, and only the usable ones when there are any (`KeyboxVerdict::keys_to_write`, selected
   with `KeyboxDocument::select_keys`), so the daemon cannot prefer a revoked RSA key to a usable EC key
@@ -98,8 +98,8 @@ target).
 `KeyboxPolicy` (the decision is `KeyboxPolicy::declines`, testable without a Google-signed keybox):
 
 - **`NoDowngrade`** installs a keybox only when it ranks at least as high as the installed one
-  (`KeyboxVerdict::rank`: a usable EC key, then the number of usable keys). `defect` is not part of the
-  rank, because the offered keybox is written again before it is installed and an installed one with a
+  (`KeyboxVerdict::rank`, see [Choosing among offered keyboxes](#choosing-among-offered-keyboxes)).
+  `defect` is not part of the rank, because the offered keybox is written again before it is installed and an installed one with a
   `defect` is repaired by the next `apply`. A keybox that ranks the same replaces the installed one,
   because a mirror rotates its keybox before a leak is listed; expiry is not part of the rank for the
   same reason (ranking by expiry would keep a leaked keybox until the moment of revocation).
@@ -107,15 +107,96 @@ target).
   will not have a usable EC key at the end of a margin (48 hours by default, longer than the longest
   scheduled refresh). A keybox whose revocation is not known is kept while it is usable: replacing a
   working keybox may cost the enrolments of the keys attested with it (see [keys.md](keys.md)).
-  `Declined::NotNeeded` tells the application to stop asking further sources.
+  When a replacement is needed, the offered keybox must rank at least as high as the installed one
+  now, or higher than the installed one will at the end of the margin. The second condition exists
+  because the rank includes the patch level of provisioning: without it, a keybox about to expire
+  would be kept against a usable offer provisioned at an older patch level until it stopped
+  working, and the device would be without STRONG until the next refresh after that.
 - A keybox the user imports is installed without this check: it is the user's decision, as long as
   one key matches.
 
-The application tries the sources in order until the engine installs one, finds it installed, or
-declines it as not needed. A declined keybox is never a refresh problem: the installed one is better,
-and a problem would make the scheduled refresh retry and notify every time a mirror serves a worse
-keybox. A source that cannot be downloaded or checked is a problem only when no source was installed
-or declined.
+The application downloads the keyboxes of every source and offers them to the engine at once
+(`install-keybox --candidates`); the engine chooses the best and then applies the policy to it. A
+declined keybox is never a refresh problem: the installed one is better, and a problem would make
+the scheduled refresh retry and notify every time a mirror serves a worse keybox. A source, or a
+keybox of a list, that cannot be downloaded is a problem only when the engine was offered nothing or
+failed.
+
+## Choosing among offered keyboxes
+
+`Engine::install_keyboxes` reads and judges every offered keybox (`KeyboxCandidate`: its bytes, its
+source, whether it is read leniently). One that cannot be read, or has no key whose private key
+matches, is logged and left out; the others are compared, and the best is installed under the
+policy. When none is installable, a single offered keybox gives its own error, several give
+`Rejected` with every reason. The source of the chosen keybox is in the report and the state.
+
+`KeyboxVerdict::rank` (`KeyboxRank`) compares field by field:
+
+1. **A usable EC key** (`strong`): the only thing STRONG needs.
+2. **The provisioning information of the usable EC keys** (`ProvisioningRank`, the best of them):
+   1. that it is there at all;
+   2. the approval: `APPROVED` above none stated, above anything else;
+   3. the system patch level at provisioning: newer is better.
+3. **The number of usable keys.**
+
+Two offered keyboxes of the same rank are told apart by when their newest usable EC key was
+certified (`KeyboxVerdict::issued`, the `notBefore` of its first certificate): the newer is chosen,
+and when that is the same too, the one offered first (`KeyboxVerdict::is_better_than`). The
+installed keybox is compared the same way (`may_replace`): a keybox of the same rank replaces it
+when it was certified no earlier, so a mirror's rotated keybox still replaces the one it rotated
+out, and an older one does not, so that two sources that disagree cannot make the keybox change
+back and forth (every change outdates the keys attested with the old one).
+
+Revocation, expiry, a broken chain and a mismatched key are not compared: they make a key unusable,
+and unusable keys count for nothing in the rank.
+
+### The provisioning information
+
+A remotely provisioned attestation key carries, on its leaf certificate (cert 0 of a keybox chain),
+the extension `1.3.6.1.4.1.11129.2.1.30`: an OCTET STRING holding a CBOR map (RFC 8949), decoded by
+the `cbor` crate and read by `attestation::ProvisioningInformation`
+(`Chain::provisioning_information`). Android's documentation lists the keys 1 (certificates issued),
+4 (validated attested entity), 6 (whether the device is reported lost), 7 (system patch level,
+`YYYYMMDD`) and 8 (verified boot state). Keys observed in real chains and not documented: 3, the
+manufacturer, and 5, a map whose key 1 is the approval (`APPROVED`). Every field is optional: real
+chains lack key 4, which the documentation calls required. A field of another type is ignored, and
+so is a patch level that is not a date of the calendar: the schema has drifted from the
+certificates before, and a key that works must not become unusable because a field changed shape.
+Key 1 is a CBOR `int` and may be negative.
+
+- **A key reported lost** (key 6 true) is unusable (`KeyProblem::LostDevice`).
+- **An extension that is not a CBOR map** makes the key unusable (`KeyProblem::MalformedProvisioning`):
+  Google wrote it, so one that does not decode is not Google's.
+- **A chain without the extension** is not a problem: factory chains have none (`Chain::is_factory`,
+  reported as `KeyVerdict::factory`). It ranks below one that has it. The application warns of a
+  keybox whose usable EC keys are neither provisioned nor factory keys
+  (`KeyboxVerdict::lacksProvisioning`), because a remotely provisioned chain without the extension
+  is out of the ordinary; a factory keybox is not warned of.
+
+### Lists of keyboxes
+
+A source may serve a list of keyboxes instead of one (`KeyboxFormat::INDEX`), in the form of
+`https://evoker.qzz.io/keys.json`: a JSON array of objects with `file` (a URL relative to the list)
+and the mirror's judgement of each keybox. The application reads the list (`KeyboxIndex`), skips
+the entries the mirror knows to be bad (revoked, expired, a broken chain, a mismatched key, only red
+dots), and downloads at most eight, best graded and newest first. The engine still judges each of
+them itself: the mirror's judgement only chooses what is downloaded, so a mirror that judges wrongly
+can make the engine see fewer keyboxes, never install a bad one.
+
+### Alternatives set aside
+
+- **Trusting the list's own grade** (`status: strong`) and installing that keybox: the grade is the
+  mirror's, made at its time; the engine checks against Google's status list at the time of the
+  refresh, as for any other source.
+- **Downloading every entry of a list**: the list grows with every keybox a mirror publishes (73 at
+  the time of writing, most revoked); eight of the best graded are enough, and the rest cost time and
+  traffic on every refresh.
+- **Ranking by expiry**: see above; a mirror rotates its keybox before a leak is listed, and a later
+  expiry says nothing about that.
+- **Making the patch level decide `may_replace` under `WhenNeeded`** without the margin condition:
+  kept an expiring keybox until it stopped working, as described above.
+- **Trying the sources in order and stopping at the first installed**: the first source decided,
+  even when a later one offered a better keybox.
 
 ### Alternatives set aside
 
@@ -139,6 +220,17 @@ application deletes a downloaded or chosen keybox from its cache once it is inst
 
 ## The parsing crates
 
+- **`cbor`** decodes CBOR (RFC 8949) into a `Value`: every major type, indefinite lengths, half
+  precision floats. It refuses what is not well-formed (RFC 8949 Appendix F): reserved additional
+  information, an indefinite length where it is not allowed, a text string that is not UTF-8, a
+  simple value below 32 in the two-byte form, trailing data, duplicate map keys (the specification
+  leaves them to the application; a map with two meanings for a key cannot be read safely), and
+  nesting beyond 64 levels. Keys are compared as section 5.6.1 compares them in the generic data
+  model (`Value::is_equivalent`: `-0.0` is `0.0`, NaNs by significand, maps whatever the order of
+  their pairs), and grouped by a hash first (`Value::equivalence_hash`, with a random key per
+  decode): comparing each key with every earlier one took 13 seconds for a 900 KB map of 150,000
+  keys, which a downloaded keybox could carry in a certificate. Floats keep the significand of a
+  NaN of any precision, which `f32`-to-`f64` conversion does not promise.
 - **`der`** reads only the definite-length form and the shortest encodings DER requires. Universal tag
   0 (end-of-contents in BER) is refused. Times follow RFC 5280: UTCTime and GeneralizedTime both
   accepted, seconds required, the zone exactly `Z`, no fractions, field ranges checked (a leap day

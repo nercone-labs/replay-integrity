@@ -20,7 +20,16 @@ const SEC1_WITHOUT_PUBLIC_POINT: [u8; 39] = [
 ];
 
 fn usable_ec_key() -> KeyVerdict {
-    KeyVerdict { algorithm: "ecdsa".to_string(), serial: String::new(), root: None, expires: None, problems: Vec::new() }
+    KeyVerdict {
+        algorithm: "ecdsa".to_string(),
+        serial: String::new(),
+        root: None,
+        expires: None,
+        issued: None,
+        provisioning: None,
+        factory: false,
+        problems: Vec::new(),
+    }
 }
 
 #[test]

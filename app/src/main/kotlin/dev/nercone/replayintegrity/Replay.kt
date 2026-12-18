@@ -6,12 +6,12 @@ import dev.nercone.replayintegrity.config.Settings
 import dev.nercone.replayintegrity.engine.ApplyReport
 import dev.nercone.replayintegrity.engine.BootHook
 import dev.nercone.replayintegrity.engine.Component
-import dev.nercone.replayintegrity.engine.Declined
 import dev.nercone.replayintegrity.engine.Engine
 import dev.nercone.replayintegrity.engine.EngineException
 import dev.nercone.replayintegrity.engine.EngineResult
 import dev.nercone.replayintegrity.engine.FingerprintReport
 import dev.nercone.replayintegrity.engine.InstallReport
+import dev.nercone.replayintegrity.engine.KeyboxCandidate
 import dev.nercone.replayintegrity.engine.KeyRemovalReport
 import dev.nercone.replayintegrity.engine.KeyboxPolicy
 import dev.nercone.replayintegrity.engine.KeyboxVerdict
@@ -20,6 +20,8 @@ import dev.nercone.replayintegrity.engine.Module
 import dev.nercone.replayintegrity.engine.OutdatedKey
 import dev.nercone.replayintegrity.engine.StatusReport
 import dev.nercone.replayintegrity.net.Downloader
+import dev.nercone.replayintegrity.net.Fetched
+import dev.nercone.replayintegrity.net.FetchedKeyboxes
 import dev.nercone.replayintegrity.net.KeyboxSource
 import dev.nercone.replayintegrity.net.StatusListCache
 import dev.nercone.replayintegrity.privilege.Privilege
@@ -92,10 +94,13 @@ class Replay(val context: Context) {
     data class Repaired(val apply: ApplyReport, val restarted: Boolean, val log: List<LogLine>)
 
     /**
-     * What offering the keybox of each source did (`offerKeyboxes`): the report of the source
-     * that was installed or kept, or of the last one declined, and the problems to report.
+     * What offering the keyboxes of every source did (`offerKeyboxes`): the report of the engine,
+     * which names the keybox it chose, and the problems to report.
      */
     data class KeyboxOffers(val report: InstallReport?, val problems: List<String>)
+
+    /** A downloaded keybox, and whether its source is read leniently. */
+    class OfferedKeybox(val fetched: Fetched, val lenient: Boolean)
 
     /** A file the user chose, checked by the engine before it is installed. */
     sealed interface Candidate {
@@ -155,7 +160,9 @@ class Replay(val context: Context) {
         // files and would otherwise see no change.
         if (values.autoKeybox || values.autoFingerprint) settings.update { it.copy(restartPending = true) }
         val keybox = if (values.autoKeybox) {
-            val offers = offerKeyboxes(values.orderedKeyboxSources()) { source -> installDownloadedKeybox(privilege, source, values.keyboxPolicy(), status, log) }
+            val offers = offerKeyboxes(values.orderedKeyboxSources(), { source -> downloader.keyboxes(source) }) { offered ->
+                installDownloadedKeyboxes(privilege, offered, values.keyboxPolicy(), status, log)
+            }
             problems += offers.problems
             offers.report
         } else {
@@ -182,16 +189,20 @@ class Replay(val context: Context) {
     }
 
     /**
-     * Downloads the keybox of `source` and offers it to the engine with `policy`. The download
-     * holds private keys, so it is deleted as soon as the engine has read it.
+     * Offers the downloaded keyboxes `offered` to the engine together with `policy`; it installs
+     * the best. The downloads hold private keys, so they are deleted as soon as the engine has
+     * read them, also when writing one of them fails.
      */
-    suspend fun installDownloadedKeybox(privilege: Privilege, source: KeyboxSource, policy: KeyboxPolicy, status: File?, log: MutableList<LogLine>): InstallReport {
-        val fetched = downloader.keybox(source)
-        val file = engine.directory.write(KEYBOX, fetched.bytes)
+    suspend fun installDownloadedKeyboxes(privilege: Privilege, offered: List<OfferedKeybox>, policy: KeyboxPolicy, status: File?, log: MutableList<LogLine>): InstallReport {
+        val files = mutableListOf<File>()
         try {
-            return logged(log) { engine.installKeybox(privilege, file, fetched.source, status, policy, source.lenient) }
+            val candidates = offered.mapIndexed { index, keybox ->
+                val file = engine.directory.write(downloadName(index), keybox.fetched.bytes).also { files += it }
+                KeyboxCandidate(file.absolutePath, keybox.fetched.source, keybox.lenient)
+            }
+            return logged(log) { engine.installKeyboxes(privilege, candidates, status, policy) }
         } finally {
-            engine.directory.discard(file)
+            files.forEach { engine.directory.discard(it) }
         }
     }
 
@@ -404,7 +415,7 @@ class Replay(val context: Context) {
      * that a running refresh keeps its files; the files this process chose are kept, because a
      * screen may show them.
      */
-    suspend fun discardLeftovers() = operations.withLock { engine.directory.discardLeftovers(OPERATION_FILES, LEGACY_IMPORT_ENDINGS) }
+    suspend fun discardLeftovers() = operations.withLock { engine.directory.discardLeftovers(OPERATION_FILES, LEGACY_IMPORT_ENDINGS + DOWNLOAD_ENDING) }
 
     companion object {
         const val STATUS_LIST = "status.json"
@@ -415,8 +426,18 @@ class Replay(val context: Context) {
         const val IMPORTED_FINGERPRINT = "fingerprint.prop"
         const val MAX_MODULE_BYTES = 64 * 1024 * 1024
 
-        /** The files of the operations in the engine directory, which no operation outlives. */
-        val OPERATION_FILES = listOf(KEYBOX, FINGERPRINT, MODULE, Engine.SETTINGS)
+        /**
+         * The files of the operations in the engine directory, which no operation outlives. The
+         * downloaded keyboxes are told by their ending (`DOWNLOAD_ENDING`); `KEYBOX` is the name
+         * versions before them gave the one download.
+         */
+        val OPERATION_FILES = listOf(KEYBOX, FINGERPRINT, MODULE, Engine.SETTINGS, Engine.CANDIDATES)
+
+        /** How the name of a downloaded keybox ends (`downloadName`). */
+        const val DOWNLOAD_ENDING = "-download-keybox.xml"
+
+        /** The name of the downloaded keybox at `index` of a refresh. */
+        fun downloadName(index: Int): String = "$index$DOWNLOAD_ENDING"
 
         /** How the files the user chose were named before they were named after their process. */
         val LEGACY_IMPORT_ENDINGS = listOf("-imported-keybox.xml", "-imported-fingerprint.prop")
@@ -425,25 +446,30 @@ class Replay(val context: Context) {
         const val BINDER_TIMEOUT_MILLIS = 120_000L
 
         /**
-         * Offers the keybox of each source, in order, with `offer`, until one is installed, is
-         * found to be the installed one, or is kept out because the installed one is not to be
-         * replaced yet (`Declined.NOT_NEEDED`: no other source needs to be asked). The engine
-         * declines a keybox that ranks below the installed one, so a mirror that serves a revoked
-         * or broken keybox never replaces a working one, and the next source is tried. A declined
-         * keybox is not a problem: the installed one is better, which is the device as it should
-         * be. A source that cannot be downloaded or checked is a problem only when no source was
-         * installed or declined, because then nothing was learned at all; so is having no source.
+         * Downloads the keyboxes of every source with `download`, in order, and offers all of
+         * them at once with `install`: the engine judges each and installs the best, when the
+         * policy lets it replace the installed one. A keybox kept out (`Declined`) is not a
+         * problem: the installed one is better, or not to be replaced yet, which is the device as
+         * it should be. A source, or a keybox of a list, that cannot be downloaded is a problem
+         * only when the engine was offered nothing or failed, because then nothing was learned at
+         * all; so is having no source.
          */
-        suspend fun offerKeyboxes(sources: List<KeyboxSource>, offer: suspend (KeyboxSource) -> InstallReport): KeyboxOffers {
+        suspend fun offerKeyboxes(
+            sources: List<KeyboxSource>,
+            download: suspend (KeyboxSource) -> FetchedKeyboxes,
+            install: suspend (List<OfferedKeybox>) -> InstallReport,
+        ): KeyboxOffers {
             if (sources.isEmpty()) return KeyboxOffers(null, listOf("keybox: no keybox source is set"))
             val failures = mutableListOf<String>()
-            var declined: InstallReport? = null
+            val offered = mutableListOf<OfferedKeybox>()
             for (source in sources) {
-                val report = attempt(source.url, failures) { offer(source) } ?: continue
-                if (report.declined == null || report.declined == Declined.NOT_NEEDED) return KeyboxOffers(report, emptyList())
-                declined = report
+                val fetched = attempt(source.url, failures) { download(source) } ?: continue
+                failures += fetched.problems
+                fetched.keyboxes.forEach { offered += OfferedKeybox(it, source.lenient) }
             }
-            return KeyboxOffers(declined, if (declined == null) failures.map { "keybox: $it" } else emptyList())
+            if (offered.isEmpty()) return KeyboxOffers(null, failures.map { "keybox: $it" })
+            val report = attempt("engine", failures) { install(offered) } ?: return KeyboxOffers(null, failures.map { "keybox: $it" })
+            return KeyboxOffers(report, emptyList())
         }
 
         /**

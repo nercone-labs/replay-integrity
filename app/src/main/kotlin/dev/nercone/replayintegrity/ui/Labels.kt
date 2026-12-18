@@ -110,6 +110,7 @@ object Labels {
             KeyboxFormat.BASE64 -> R.string.keybox_format_base64
             KeyboxFormat.GZIP -> R.string.keybox_format_gzip
             KeyboxFormat.ZIP -> R.string.keybox_format_zip
+            KeyboxFormat.INDEX -> R.string.keybox_format_index
         },
     )
 
@@ -148,6 +149,8 @@ object Labels {
         "keyMismatch" -> stringResource(R.string.problem_key_mismatch)
         "malformedAttestation" -> stringResource(R.string.problem_malformed_attestation)
         "notHardwareBacked" -> stringResource(R.string.problem_not_hardware)
+        "malformedProvisioning" -> stringResource(R.string.problem_malformed_provisioning)
+        "lostDevice" -> stringResource(R.string.problem_lost_device)
         "empty" -> stringResource(R.string.problem_empty_chain)
         "brokenLink" -> stringResource(R.string.problem_broken_link)
         "notSelfIssued" -> stringResource(R.string.problem_not_self_issued)

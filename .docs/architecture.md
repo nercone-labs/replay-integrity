@@ -78,7 +78,8 @@ its `lib.rs`:
 | --- | --- |
 | `der` | An ASN.1 DER reader (X.690): definite lengths and the shortest encodings only |
 | `x509` | X.509 certificates (RFC 5280), keys (PKCS#1, SEC1, PKCS#8, SPKI) and PEM (RFC 7468), parsed but not verified |
-| `attestation` | The Android key attestation extension, the Google trust anchors, the status list, chain checks |
+| `cbor` | A CBOR decoder (RFC 8949) |
+| `attestation` | The Android key attestation extension, the provisioning information extension, the Google trust anchors, the status list, chain checks |
 | `keybox` | The keybox XML format: strict parsing, recovery from broken markup, rendering |
 | `prop` | `key=value` property files that keep their comments and order |
 | `android` | Android system interfaces (shared with TypeFace Droplet) |

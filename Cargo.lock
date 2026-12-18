@@ -13,6 +13,7 @@ dependencies = [
 name = "attestation"
 version = "3.0.0"
 dependencies = [
+ "cbor",
  "der",
  "serde",
  "serde_json",
@@ -39,6 +40,10 @@ checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
 ]
+
+[[package]]
+name = "cbor"
+version = "3.0.0"
 
 [[package]]
 name = "cfg-if"

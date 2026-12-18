@@ -57,6 +57,21 @@ class Engine(val context: Context) {
         return run(privilege, arguments, InstallReport.serializer())
     }
 
+    /**
+     * Offers several keyboxes at once and installs the best of them as `policy` says
+     * (`Engine::install_keyboxes`): every one is judged, the best chosen, and only that one meets
+     * the installed keybox. `InstallReport.source` names the one chosen.
+     */
+    suspend fun installKeyboxes(privilege: Privilege, candidates: List<KeyboxCandidate>, statusList: File?, policy: KeyboxPolicy): EngineResult<InstallReport> {
+        val list = directory.write(CANDIDATES, json.encodeToString(ListSerializer(KeyboxCandidate.serializer()), candidates).toByteArray())
+        try {
+            val arguments = listOf("install-keybox", "--candidates", list.absolutePath) + statusArguments(statusList) + policy.arguments()
+            return run(privilege, arguments, InstallReport.serializer())
+        } finally {
+            directory.discard(list)
+        }
+    }
+
     suspend fun installFingerprint(privilege: Privilege, file: File, source: String?, settings: EngineSettings): EngineResult<InstallReport> =
         run(privilege, listOf("install-fingerprint", file.absolutePath) + sourceArguments(source) + settingsArguments(settings), InstallReport.serializer())
 
@@ -109,6 +124,9 @@ class Engine(val context: Context) {
         const val STORE = "/data/adb/replay-integrity"
         const val DIRECTORY = "engine"
         const val SETTINGS = "settings.json"
+
+        /** The list of keyboxes offered together (`installKeyboxes`). */
+        const val CANDIDATES = "keyboxes.json"
         const val TIMEOUT_MILLIS = 60_000L
 
         /** Applying restarts the keystore daemon and ends processes, and installing a module runs the root manager. */
@@ -118,6 +136,14 @@ class Engine(val context: Context) {
 
 @kotlinx.serialization.Serializable
 data class VersionReport(val version: String)
+
+/**
+ * One keybox offered with others (`Engine.installKeyboxes`), as the engine's
+ * `install-keybox --candidates` reads it: the path of its file, where it came from, and whether it
+ * is read leniently.
+ */
+@kotlinx.serialization.Serializable
+data class KeyboxCandidate(val file: String, val source: String? = null, val lenient: Boolean = false)
 
 /** When `installKeybox` replaces the installed keybox (`KeyboxPolicy` of the engine). */
 sealed interface KeyboxPolicy {

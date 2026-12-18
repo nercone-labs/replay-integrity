@@ -5,8 +5,8 @@ use std::process::ExitCode;
 
 use android::ControlGroup;
 
-use replay_integrity::{ApplyMode, Component, Engine, KeyboxPolicy, Layout, LogLine, PackageWatcher, ReplayError, Settings};
-use serde::Serialize;
+use replay_integrity::{ApplyMode, Component, Engine, KeyboxCandidate, KeyboxPolicy, Layout, LogLine, PackageWatcher, ReplayError, Settings};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// A subcommand of the command line.
@@ -15,6 +15,7 @@ enum Command {
     InspectKeybox { file: PathBuf, lenient: bool },
     InspectFingerprint { file: PathBuf },
     InstallKeybox { file: PathBuf, source: Option<String>, policy: KeyboxPolicy, lenient: bool },
+    InstallKeyboxes { candidates: PathBuf, policy: KeyboxPolicy },
     InstallFingerprint { file: PathBuf, source: Option<String> },
     Targets,
     Apply { mode: ApplyMode },
@@ -28,6 +29,27 @@ enum Command {
     InstallHook { package: String, watch: bool },
     RemoveHook,
     Version,
+}
+
+/// One keybox of the list that `install-keybox --candidates` reads: its file, where it came from
+/// (as `--source`) and whether it is read leniently (as `--lenient`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CandidateFile {
+    file: PathBuf,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    lenient: bool,
+}
+
+impl CandidateFile {
+    /// The keyboxes of the JSON list at `path`, read from their files.
+    fn read_all(path: &PathBuf) -> Result<Vec<KeyboxCandidate>, ReplayError> {
+        let list: Vec<CandidateFile> = serde_json::from_slice(&CommandLine::read(path)?)
+            .map_err(|error| ReplayError::Rejected(vec![format!("the list of keyboxes is not valid: {error}")]))?;
+        list.into_iter().map(|entry| Ok(KeyboxCandidate { bytes: CommandLine::read(&entry.file)?, source: entry.source, lenient: entry.lenient })).collect()
+    }
 }
 
 /// The parsed command line: `replay-integrity <command> [arguments] [--root DIR] [--status FILE] [--settings FILE]`.
@@ -46,6 +68,9 @@ enum Command {
 /// installed file came from. `--policy` says when `install-keybox` replaces the installed
 /// keybox (`KeyboxPolicy`): `replace` (the default, for a file the user chose), `no-downgrade`
 /// or `when-needed`, with `--expiry-margin HOURS` (default `CommandLine::DEFAULT_EXPIRY_MARGIN_HOURS`).
+/// `install-keybox --candidates LIST.json` offers several keyboxes at once and installs the best
+/// (`Engine::install_keyboxes`): the list is a JSON array of `{"file": PATH, "source": TEXT,
+/// "lenient": BOOL}`, of which only `file` is required.
 /// `apply`, `status`, `outdated-keys` and `remove-key` judge persisted keys with `--status`, or
 /// the copy of it that `apply` saved last. `--root` is the base directory, `/` on a device.
 struct CommandLine {
@@ -65,6 +90,8 @@ impl CommandLine {
        replay-integrity inspect-keybox <keybox.xml> [--status STATUS.json] [--lenient]
        replay-integrity inspect-fingerprint <fingerprint.prop|fingerprint.json>
        replay-integrity install-keybox <keybox.xml> [--source TEXT] [--status STATUS.json] [--lenient]
+                                       [--policy replace|no-downgrade|when-needed] [--expiry-margin HOURS]
+       replay-integrity install-keybox --candidates LIST.json [--status STATUS.json]
                                        [--policy replace|no-downgrade|when-needed] [--expiry-margin HOURS]
        replay-integrity install-fingerprint <fingerprint.prop|fingerprint.json> [--source TEXT] [--settings SETTINGS.json]
        replay-integrity targets [--settings SETTINGS.json]
@@ -91,6 +118,7 @@ options: --root DIR   the base directory, an absolute path (default /)";
         let mut no_restart = false;
         let mut no_watch = false;
         let mut lenient = false;
+        let mut candidates: Option<PathBuf> = None;
         let mut policy: Option<String> = None;
         let mut expiry_margin = CommandLine::DEFAULT_EXPIRY_MARGIN_HOURS;
         let mut uid: Option<u32> = None;
@@ -105,6 +133,7 @@ options: --root DIR   the base directory, an absolute path (default /)";
                 Long("no-restart") => no_restart = true,
                 Long("no-watch") => no_watch = true,
                 Long("lenient") => lenient = true,
+                Long("candidates") => candidates = Some(parser.value()?.parse()?),
                 Long("policy") => policy = Some(parser.value()?.string()?),
                 Long("expiry-margin") => expiry_margin = parser.value()?.parse()?,
                 Long("uid") => uid = Some(parser.value()?.parse()?),
@@ -130,7 +159,14 @@ options: --root DIR   the base directory, an absolute path (default /)";
                     Some("when-needed") => KeyboxPolicy::WhenNeeded { margin_seconds: expiry_margin * 3600 },
                     Some(other) => return Err(lexopt::Error::from(format!("unknown keybox policy {other}"))),
                 };
-                Command::InstallKeybox { file: first(&positional)?.into(), source, policy, lenient }
+                match candidates {
+                    // The list says the source and the leniency of each keybox, and is the only file.
+                    Some(_) if !positional.is_empty() || source.is_some() || lenient => {
+                        return Err(lexopt::Error::from("--candidates takes no keybox file, --source or --lenient"));
+                    }
+                    Some(candidates) => Command::InstallKeyboxes { candidates, policy },
+                    None => Command::InstallKeybox { file: first(&positional)?.into(), source, policy, lenient },
+                }
             }
             Some(name) if name == "install-fingerprint" => Command::InstallFingerprint { file: first(&positional)?.into(), source },
             Some(name) if name == "targets" => Command::Targets,
@@ -220,6 +256,10 @@ options: --root DIR   the base directory, an absolute path (default /)";
             Command::InstallKeybox { file, source, policy, lenient } => {
                 Engine::require_root()?;
                 CommandLine::json(&engine.install_keybox(&CommandLine::read(file)?, source.clone(), status, *policy, *lenient)?)
+            }
+            Command::InstallKeyboxes { candidates, policy } => {
+                Engine::require_root()?;
+                CommandLine::json(&engine.install_keyboxes(CandidateFile::read_all(candidates)?, status, *policy)?)
             }
             Command::InstallFingerprint { file, source } => {
                 Engine::require_root()?;

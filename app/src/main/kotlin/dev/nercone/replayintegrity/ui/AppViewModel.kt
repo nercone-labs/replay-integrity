@@ -58,7 +58,12 @@ sealed interface Outcome {
 }
 
 /** An installed application, for the target list. */
-data class InstalledApp(val packageName: String, val label: String, val system: Boolean)
+/**
+ * An installed application: its package, its label, whether it came with the system, and the
+ * package of the application that installed it (`InstallSourceInfo.installingPackageName`), `null`
+ * when the system does not say.
+ */
+data class InstalledApp(val packageName: String, val label: String, val system: Boolean, val installer: String? = null)
 
 data class UiState(
     val ready: Boolean = false,
@@ -268,9 +273,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         finish(Outcome.KeyRemoved(result.value), result.log)
     }
 
-    /** Loads the installed applications once, for the labels of the target list. */
-    fun loadApps() {
-        if (state.value.apps != null || loadingApps) return
+    /** Loads the installed applications once, for the labels of the target list and their installers (`Licensing`). */
+    /**
+     * Reads the installed applications and their installers, once, or again with `reload`: an
+     * application reinstalled from another source changes whether it may lack a license.
+     */
+    fun loadApps(reload: Boolean = false) {
+        if (loadingApps || (!reload && state.value.apps != null)) return
         loadingApps = true
         viewModelScope.launch {
             try {
@@ -278,7 +287,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val manager = getApplication<Application>().packageManager
                     runCatching { manager.getInstalledApplications(0) }.getOrDefault(emptyList()).associate { info ->
                         val label = runCatching { manager.getApplicationLabel(info).toString() }.getOrDefault(info.packageName)
-                        info.packageName to InstalledApp(info.packageName, label, info.flags and ApplicationInfo.FLAG_SYSTEM != 0)
+                        val installer = runCatching { manager.getInstallSourceInfo(info.packageName).installingPackageName }.getOrNull()
+                        info.packageName to InstalledApp(info.packageName, label, info.flags and ApplicationInfo.FLAG_SYSTEM != 0, installer)
                     }
                 }
                 state.update { it.copy(apps = apps) }
@@ -323,6 +333,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun exclude(packageName: String, excluded: Boolean) = configure {
         it.copy(excludedPackages = if (excluded) (it.excludedPackages + packageName).distinct() else it.excludedPackages - packageName)
+    }
+
+    /** Records whether the user confirmed that `packageName` is licensed (`Licensing`). */
+    fun setLicensed(packageName: String, licensed: Boolean) = configure {
+        it.copy(licensedPackages = if (licensed) (it.licensedPackages + packageName).distinct() else it.licensedPackages - packageName)
     }
 
     fun resetSources() = configure { it.copy(keyboxSources = Downloader.DEFAULT_KEYBOX_SOURCES, fingerprintUrl = Downloader.DEFAULT_FINGERPRINT_URL) }

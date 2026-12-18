@@ -22,7 +22,7 @@ mod status;
 mod targets;
 
 pub use apply::{ApplyMode, ApplyReport, BootReport};
-pub use keybox::{Declined, KeyboxPolicy};
+pub use keybox::{Declined, KeyboxCandidate, KeyboxPolicy};
 pub use status::StatusReport;
 
 use android::{Capability, ProcessCapabilities};
@@ -39,8 +39,11 @@ pub struct InstallReport {
     pub sha256: String,
     /// Whether the file changed what was on disk.
     pub changed: bool,
-    /// The verdict of the keybox that was offered, with every key it held.
+    /// The verdict of the keybox that was offered, with every key it held; of several offered
+    /// together, the one chosen (`Engine::install_keyboxes`).
     pub verdict: Option<KeyboxVerdict>,
+    /// Where the keybox of `verdict` came from, as it was offered.
+    pub source: Option<String>,
     /// The keys of the offered keybox that were not written, because others are usable.
     pub dropped_keys: usize,
     /// Why the offered file was not installed, when the policy kept the installed one.

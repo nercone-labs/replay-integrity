@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
@@ -71,6 +72,8 @@ object HomeScreen {
         val settings = data.settings
         val condition = condition(state, settings)
         val status = state.status
+        // The installers of the targets, for the licensing check of the checklist.
+        LaunchedEffect(Unit) { model.loadApps(reload = true) }
         Widgets.Screen(columnsWidth = 1100.dp) { width ->
             notices(data, model)
             val main: @Composable () -> Unit = {
@@ -82,7 +85,7 @@ object HomeScreen {
             }
             val side: @Composable () -> Unit = {
                 Column(verticalArrangement = Arrangement.spacedBy(Widgets.SPACING)) {
-                    if (status != null) Checklist.Content(status, settings, navigator)
+                    if (status != null) Checklist.Content(status, settings, state.apps, navigator)
                     Device(status?.firstApiLevel)
                 }
             }

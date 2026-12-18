@@ -12,6 +12,7 @@ import java.util.zip.ZipException
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -20,6 +21,12 @@ import kotlinx.serialization.Serializable
 
 /** A file fetched from the network, with where it came from. */
 class Fetched(val bytes: ByteArray, val source: String)
+
+/**
+ * The keyboxes one source offered (`Downloader.keyboxes`): each downloaded keybox, and why the
+ * others of a list could not be downloaded.
+ */
+class FetchedKeyboxes(val keyboxes: List<Fetched>, val problems: List<String>)
 
 /**
  * A keybox source the user can add, edit and remove: where to download the keybox from, and its
@@ -31,9 +38,10 @@ class Fetched(val bytes: ByteArray, val source: String)
  * keybox is damaged is declined and the next source tried, rather than silently salvaged.
  *
  * `format` is the container the source serves the keybox in. With `AUTO` (the default) it is
- * detected on its own, which handles every source that serves one of the known containers; a
- * specific format declares the outer container, for a source whose download `AUTO` cannot make
- * sense of on its own.
+ * detected on its own, which handles every source that serves one of the known containers or a
+ * list of keyboxes (`KeyboxFormat.INDEX`); a specific format declares the outer container, for a
+ * source whose download `AUTO` cannot make sense of on its own. `lenient` applies to every keybox
+ * of a list.
  */
 @Serializable
 data class KeyboxSource(val url: String, val lenient: Boolean = false, val format: KeyboxFormat = KeyboxFormat.AUTO)
@@ -43,6 +51,9 @@ data class KeyboxSource(val url: String, val lenient: Boolean = false, val forma
  * others declare the outer container, after which any further container inside is still detected
  * on its own (base64 of a gzip, say, is served with `BASE64`). A download that is not the declared
  * format is a failure.
+ *
+ * `INDEX` is not a container but a list of keyboxes with the mirror's judgement of each
+ * (`KeyboxIndex`); the keyboxes worth trying are downloaded from it, each detected as `AUTO`.
  */
 @Serializable
 enum class KeyboxFormat {
@@ -51,6 +62,7 @@ enum class KeyboxFormat {
     BASE64,
     GZIP,
     ZIP,
+    INDEX,
 }
 
 /**
@@ -78,6 +90,39 @@ class Downloader(
      * unless its source is `KeyboxSource.lenient`.
      */
     suspend fun keybox(source: KeyboxSource): Fetched = Fetched(decodeKeybox(fetch(source.url, MAX_FILE_BYTES), source.format), source.url)
+
+    /**
+     * Every keybox `source` offers: its keybox (`keybox`), or, for a list (`KeyboxFormat.INDEX`,
+     * or `AUTO` and a JSON array), the keyboxes worth trying of it (`KeyboxIndex.candidates`),
+     * each downloaded and unwrapped. A keybox of a list that cannot be downloaded is a problem
+     * of the result, not a failure, so that the others are still offered. The list itself, or the
+     * one keybox of a source that is not a list, failing is a failure.
+     */
+    suspend fun keyboxes(source: KeyboxSource, nowMillis: Long = System.currentTimeMillis()): FetchedKeyboxes {
+        // A source on `AUTO` may serve a list, so it may be as large as one; what is not a list
+        // must still fit the cap of a keybox.
+        val mayBeIndex = source.format == KeyboxFormat.INDEX || source.format == KeyboxFormat.AUTO
+        val bytes = fetch(source.url, if (mayBeIndex) MAX_INDEX_BYTES else MAX_FILE_BYTES)
+        val index = source.format == KeyboxFormat.INDEX || (source.format == KeyboxFormat.AUTO && KeyboxIndex.looksLikeIndex(bytes))
+        if (!index) {
+            if (bytes.size > MAX_FILE_BYTES) throw IOException("the keybox is larger than $MAX_FILE_BYTES bytes")
+            return FetchedKeyboxes(listOf(Fetched(decodeKeybox(bytes, source.format), source.url)), emptyList())
+        }
+        val urls = KeyboxIndex.parse(bytes).candidates(source.url, nowMillis)
+        if (urls.isEmpty()) throw IOException("the keybox list offers no keybox that may work")
+        val keyboxes = mutableListOf<Fetched>()
+        val problems = mutableListOf<String>()
+        for (url in urls) {
+            try {
+                keyboxes += Fetched(decodeKeybox(fetch(url, MAX_FILE_BYTES)), url)
+            } catch (error: IOException) {
+                // A failure because the caller was cancelled is the cancellation, not a problem.
+                currentCoroutineContext().ensureActive()
+                problems += "$url: ${error.message ?: error}"
+            }
+        }
+        return FetchedKeyboxes(keyboxes, problems)
+    }
 
     suspend fun fingerprint(url: String): Fetched = Fetched(fetch(url, MAX_FILE_BYTES), url)
 
@@ -226,6 +271,8 @@ class Downloader(
             KeyboxFormat.BASE64 -> unwrap(decodeBase64(bytes) ?: throw IOException("the keybox source did not serve base64"), MAX_UNWRAP_DEPTH - 1, limit)
             KeyboxFormat.GZIP -> unwrap(decodeGzip(bytes, limit) ?: throw IOException("the keybox source did not serve gzip"), MAX_UNWRAP_DEPTH - 1, limit)
             KeyboxFormat.ZIP -> unwrap(unzipSingle(bytes, limit) ?: throw IOException("the keybox source did not serve a zip"), MAX_UNWRAP_DEPTH - 1, limit)
+            // A list holds no keybox itself: its keyboxes are downloaded one by one (`keyboxes`).
+            KeyboxFormat.INDEX -> throw IOException("the keybox source serves a list of keyboxes, not one keybox")
         }
 
         /** `bytes` with every container it recognizes removed, at most `depth` of them, until it is XML. */
@@ -304,12 +351,29 @@ class Downloader(
         const val DEFAULT_KEYBOX_URL = "https://evoker.qzz.io/key"
 
         /**
-         * The keybox sources a fresh install starts with. Only the default mirror is seeded, and
-         * it is seeded with `lenient` on, because it serves broken markup. It is an ordinary
-         * source after that: the user can edit it, turn its leniency off, remove it, or add
-         * others with their own settings. Nothing here is special-cased by URL.
+         * The list of every keybox the same mirror published, with its judgement of each
+         * (`KeyboxIndex`). A better keybox than the one of `DEFAULT_KEYBOX_URL` is sometimes there.
          */
-        val DEFAULT_KEYBOX_SOURCES = listOf(KeyboxSource(DEFAULT_KEYBOX_URL, lenient = true))
+        const val DEFAULT_KEYBOX_INDEX_URL = "https://evoker.qzz.io/keys.json"
+
+        /**
+         * The keybox sources a fresh install starts with: the list and the current keybox of the
+         * default mirror, both with `lenient` on, because the mirror serves broken markup. The
+         * keyboxes of every source are offered together and the engine installs the best, so the
+         * order does not decide. Each is an ordinary source after that: the user can edit it,
+         * turn its leniency off, remove it, or add others with their own settings. Nothing here
+         * is special-cased by URL.
+         */
+        val DEFAULT_KEYBOX_SOURCES = listOf(
+            KeyboxSource(DEFAULT_KEYBOX_INDEX_URL, lenient = true, format = KeyboxFormat.INDEX),
+            KeyboxSource(DEFAULT_KEYBOX_URL, lenient = true),
+        )
+
+        /**
+         * The default sources of the versions before the list was added. Settings that still hold
+         * exactly these were never changed by the user, and are given the current defaults.
+         */
+        val LEGACY_DEFAULT_KEYBOX_SOURCES = listOf(KeyboxSource(DEFAULT_KEYBOX_URL, lenient = true))
 
         /**
          * A STRONG-capable Pixel fingerprint: the Pixel 6a (`bluejay`) canary build from the
@@ -337,6 +401,9 @@ class Downloader(
          * hundreds of megabytes in memory at once.
          */
         const val MAX_FILE_BYTES = 1024 * 1024
+
+        /** A cap on a list of keyboxes (`KeyboxFormat.INDEX`), which grows by an entry with every keybox a mirror publishes. */
+        const val MAX_INDEX_BYTES = 8 * 1024 * 1024
 
         /** A cap on the certificate status list, which grows with every revocation Google lists. */
         const val MAX_STATUS_LIST_BYTES = 16 * 1024 * 1024

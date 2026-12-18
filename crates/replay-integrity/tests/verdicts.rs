@@ -1,11 +1,20 @@
 //! Tests of how keybox verdicts are judged and compared. The verdicts are built directly, so
 //! that a usable key does not need a keybox signed by Google.
 
-use attestation::{CertificateStatus, ChainProblem};
+use attestation::{CertificateStatus, ChainProblem, ProvisioningInformation};
 use replay_integrity::{KeyProblem, KeyVerdict, KeyboxVerdict};
 
 fn key(algorithm: &str, problems: Vec<KeyProblem>) -> KeyVerdict {
-    KeyVerdict { algorithm: algorithm.to_string(), serial: String::new(), root: None, expires: None, problems }
+    KeyVerdict {
+        algorithm: algorithm.to_string(),
+        serial: String::new(),
+        root: None,
+        expires: None,
+        issued: None,
+        provisioning: None,
+        factory: false,
+        problems,
+    }
 }
 
 fn usable(algorithm: &str) -> KeyVerdict {
@@ -123,5 +132,74 @@ fn at_a_wrong_clock_a_revoked_keybox_still_ranks_below_a_usable_one() {
     // A keybox whose only problem was a validity period ranks as usable, so it may replace one.
     let not_yet_valid = verdict(vec![key("ecdsa", vec![KeyProblem::Chain(ChainProblem::NotYetValid { index: 0, not_before: 1 })])]).without_validity();
     assert!(not_yet_valid.may_replace(Some(&installed)));
-    assert_eq!(not_yet_valid.rank(), (true, 1));
+    assert!(not_yet_valid.rank().strong);
+    assert_eq!(not_yet_valid.rank().usable_keys, 1);
+}
+
+/// A usable EC key with the provisioning information `information`, certified at `issued`.
+fn provisioned(information: Option<ProvisioningInformation>, issued: Option<i64>) -> KeyVerdict {
+    KeyVerdict { provisioning: information, issued, ..usable("ecdsa") }
+}
+
+fn information(approval: Option<&str>, system_patch_level: Option<u32>) -> Option<ProvisioningInformation> {
+    Some(ProvisioningInformation { approval: approval.map(str::to_string), system_patch_level, ..ProvisioningInformation::default() })
+}
+
+#[test]
+fn provisioning_information_ranks_by_presence_then_approval_then_patch_level() {
+    let ranked = [
+        verdict(vec![provisioned(None, None)]),
+        verdict(vec![provisioned(information(Some("PENDING"), Some(20261201)), None)]),
+        verdict(vec![provisioned(information(None, Some(20261201)), None)]),
+        verdict(vec![provisioned(information(Some("APPROVED"), None), None)]),
+        verdict(vec![provisioned(information(Some("APPROVED"), Some(20260501)), None)]),
+        verdict(vec![provisioned(information(Some("APPROVED"), Some(20261101)), None)]),
+    ];
+    for pair in ranked.windows(2) {
+        assert!(pair[1].rank() > pair[0].rank(), "{:?} should rank above {:?}", pair[1].rank(), pair[0].rank());
+        assert!(pair[1].may_replace(Some(&pair[0])));
+        assert!(!pair[0].may_replace(Some(&pair[1])));
+    }
+}
+
+#[test]
+fn strength_comes_before_provisioning_and_provisioning_before_the_number_of_keys() {
+    // Without a usable EC key, the best provisioning information does not help.
+    let weak = verdict(vec![KeyVerdict { provisioning: information(Some("APPROVED"), Some(20261201)), ..revoked("ecdsa") }, usable("rsa")]);
+    let strong = verdict(vec![provisioned(None, None)]);
+    assert!(strong.rank() > weak.rank());
+    // The provisioning information of an RSA key, or of an EC key that is not usable, is not counted.
+    let rsa_only = verdict(vec![provisioned(None, None), KeyVerdict { provisioning: information(Some("APPROVED"), Some(20261201)), ..usable("rsa") }]);
+    assert!(!rsa_only.rank().provisioning.present);
+    // Better provisioning information outranks a second usable key.
+    let approved = verdict(vec![provisioned(information(Some("APPROVED"), Some(20261101)), None)]);
+    let both = verdict(vec![provisioned(information(Some("APPROVED"), Some(20260101)), None), usable("rsa")]);
+    assert!(approved.rank() > both.rank());
+    // The best of several usable EC keys counts.
+    let mixed = verdict(vec![provisioned(None, None), provisioned(information(Some("APPROVED"), Some(20261101)), None)]);
+    assert_eq!(mixed.rank().provisioning, approved.rank().provisioning);
+}
+
+#[test]
+fn of_keyboxes_alike_the_one_certified_later_is_the_better_choice() {
+    let older = verdict(vec![provisioned(information(Some("APPROVED"), Some(20261101)), Some(1_000))]);
+    let newer = verdict(vec![provisioned(information(Some("APPROVED"), Some(20261101)), Some(2_000))]);
+    assert!(newer.is_better_than(&older));
+    assert!(!older.is_better_than(&newer));
+    // Neither of two equal keyboxes is better, so the one offered first is kept.
+    assert!(!older.is_better_than(&older.clone()));
+    // The rank decides before the time of certification.
+    let better = verdict(vec![provisioned(information(Some("APPROVED"), Some(20261201)), Some(1))]);
+    assert!(better.is_better_than(&newer));
+    // Against the installed keybox, a newer one of the same rank replaces it and an older one
+    // does not; expiry stays out of the comparison.
+    assert!(newer.may_replace(Some(&older)));
+    assert!(newer.may_replace(Some(&newer.clone())));
+    assert!(!older.may_replace(Some(&newer)));
+}
+
+#[test]
+fn a_key_of_a_lost_device_or_with_unreadable_provisioning_information_is_not_usable() {
+    assert!(!key("ecdsa", vec![KeyProblem::LostDevice]).is_usable());
+    assert!(!key("ecdsa", vec![KeyProblem::MalformedProvisioning]).is_usable());
 }

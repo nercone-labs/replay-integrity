@@ -17,3 +17,16 @@ fn a_file_argument_that_is_not_utf8_is_not_refused_at_parsing() {
     assert_ne!(output.status.code(), Some(2), "the command line was refused at parsing: {stdout}");
     assert!(stdout.contains("\"ok\":false"), "{stdout}");
 }
+
+#[test]
+fn a_list_of_keyboxes_takes_no_file_source_or_leniency_of_its_own() {
+    // `--candidates` says the file, the source and the leniency of every keybox, so the options
+    // of a single keybox beside it are a usage error, not an ambiguity resolved one way or other.
+    for extra in [&["keybox.xml"][..], &["--source", "x"][..], &["--lenient"][..]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_replay-integrity")).args(["install-keybox", "--candidates", "/list.json"]).args(extra).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{extra:?}: {}", String::from_utf8_lossy(&output.stdout));
+    }
+    // Alone it parses, and fails as a command (not root, no such list).
+    let output = Command::new(env!("CARGO_BIN_EXE_replay-integrity")).args(["install-keybox", "--candidates", "/list.json"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stdout));
+}

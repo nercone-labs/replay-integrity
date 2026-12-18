@@ -97,7 +97,12 @@ code.
 - **Both newer and older versions read the document**: unknown fields are ignored and unknown enum
   values fall back to their defaults. A document written before `playTargetMode` keeps a
   `targetMode` that was not automatic for the Play stack, as the engine's `Settings::parse` does, and
-  one with the single `keyboxUrl` of an earlier version becomes a list of sources.
+  one with the single `keyboxUrl` of an earlier version becomes a list of sources. Sources left exactly
+  as the previous default (`Downloader.LEGACY_DEFAULT_KEYBOX_SOURCES`, the mirror's single keybox)
+  become the current default, which adds the mirror's list; sources the user changed stay as they
+  are. This happens once: only a document without `keyboxDefaults` (the version of the defaults it
+  was migrated to) is migrated, so a user who removes the list afterwards keeps it removed.
+  Migrating on every read put it back at every start.
 - **A document that cannot be decoded cannot fail the application**: throwing would keep it from
   starting. The defaults are used, the document is kept under a key of its own (`values.corrupt`) so
   that the next change does not overwrite it, and the user is notified at every start until a change
@@ -250,7 +255,23 @@ settings of a command.
 ## Downloads
 
 The sources are settings, so the user is not tied to one mirror (`KeyboxSource`: a URL, whether its
-keybox is read leniently, its container).
+keybox is read leniently, its container). The default is the mirror's list of keyboxes
+(`https://evoker.qzz.io/keys.json`, `KeyboxFormat.INDEX`) and its current keybox
+(`https://evoker.qzz.io/key`), both lenient. A refresh downloads every keybox of every source
+(`Downloader.keyboxes`; a list gives up to eight, see [keyboxes.md](keyboxes.md)) and offers them to
+the engine at once (`Replay.offerKeyboxes`, `Engine.installKeyboxes`): the files are written to the
+engine directory as `N-download-keybox.xml` with a list of them (`keyboxes.json`), and deleted once
+the engine has read them.
+
+- **A list is told from a keybox** by its first character (`[`), or by the format the source
+  declares. A list is capped at 8 MiB, a keybox of it at 1 MiB as any other. A source on Auto may
+  therefore download up to 8 MiB, and refuses what is not a list beyond 1 MiB.
+- **An element of a list that is not an entry** (no `file`, a field of another type) is left out;
+  the rest of the list is still used. A list that is not a JSON array is a failure of the source.
+- **Every source is downloaded at every refresh**, also when the installed keybox will be kept: the
+  engine decides that, and it needs the offered keyboxes to judge whether one is better. This costs
+  about ten downloads per refresh with the defaults; the earlier early stop (`NotNeeded` ended the
+  sources) let the first source decide.
 
 - **Only HTTPS is accepted**, also for redirects; a redirect from HTTPS to HTTP is refused.
 - **A download has a deadline** (`Downloader.TOTAL_TIMEOUT_MILLIS`, two minutes, redirects included).
@@ -329,6 +350,31 @@ keybox is read leniently, its container).
   12 and later not a transfer from device to device, which brought the settings over with `applied`
   set: the new device refreshed, installed the boot hook and restarted the Play processes before the
   user chose to set it up. The data extraction rules exclude every domain from both.
+
+## The licensing gate
+
+Play Integrity gives BASIC and STRONG only to an application that is licensed to the account, as
+reported by microG and Aurora Store users from 2025 on; one installed otherwise (an APK, Aurora
+Store's anonymous session) gets DEVICE only, which looks as if the attestation were broken. Google's
+documentation describes the license as the `appLicensingVerdict` of the response, not as a
+condition of the device verdicts, so the gate was not confirmed from an official source; the
+application warns and does not block.
+
+Android tells which application installed a package (`PackageManager.getInstallSourceInfo`), not
+with which account, so the installer stands in for the license (`Licensing`): a target that Google
+Play installed is taken as licensed, any other may not be. System applications and the Play stack
+are left out. The user confirms a target that is licensed anyway (Aurora Store signed in with the
+user's account, or the application bought on Play and installed otherwise), from the target's
+dialog on the Targets screen; the confirmation is the setting `licensedPackages`. The home screen's
+checklist warns while a target is neither. The home screen reads the installers again each time it
+is shown, so a target reinstalled from Play stops being warned of. A confirmation stays when the
+application is uninstalled: removing it from the setting then needs a reliable list of every
+installed package, and a failed reading would erase every confirmation.
+
+- **Alternatives set aside**: asking Play for the license (`LicenseChecker`, Play Integrity's own
+  `appLicensingVerdict`) needs the application's own Play licensing key or Google's servers, which
+  only the application itself has; reading Aurora Store's session is reading another application's
+  private data.
 
 ## Known limitations
 

@@ -176,12 +176,43 @@ data class Problem(val fields: JsonObject) {
     }
 }
 
+/**
+ * The provisioning information extension of a chain (`ProvisioningInformation` of the attestation
+ * crate): what the remote provisioning server knew of the device when it certified the key.
+ * `manufacturer` and `approval` are read from keys the documentation does not list.
+ */
+@Serializable
+data class ProvisioningInformation(
+    val certificatesIssued: Long? = null,
+    val manufacturer: String? = null,
+    val attestedEntity: String? = null,
+    val approval: String? = null,
+    val lostDevice: Boolean? = null,
+    /** The system security patch level at provisioning, as `YYYYMMDD`. */
+    val systemPatchLevel: Long? = null,
+    val verifiedBootState: String? = null,
+) {
+    /** The patch level as `YYYY-MM-DD`, or `null` when it is not stated. */
+    val patchDate: String? get() = systemPatchLevel?.toString()?.takeIf { it.length == 8 }?.let { "${it.take(4)}-${it.substring(4, 6)}-${it.takeLast(2)}" }
+
+    companion object {
+        /** The value of `approval` of approved devices (`ProvisioningInformation::APPROVED`). */
+        const val APPROVED = "APPROVED"
+    }
+}
+
 @Serializable
 data class KeyVerdict(
     val algorithm: String,
     val serial: String = "",
     val root: String? = null,
     val expires: Long? = null,
+    /** When the key was certified, in seconds since the Unix epoch. */
+    val issued: Long? = null,
+    /** The provisioning information of the chain; `null` when no certificate carries it. */
+    val provisioning: ProvisioningInformation? = null,
+    /** Whether the chain holds a factory key, which never carries provisioning information. */
+    val factory: Boolean = false,
     val problems: List<Problem> = emptyList(),
 ) {
     val usable: Boolean get() = problems.isEmpty()
@@ -217,6 +248,14 @@ data class KeyboxVerdict(val keys: List<KeyVerdict> = emptyList(), val revocatio
 
     /** The soonest a usable key stops being valid. */
     val expires: Long? get() = keys.filter { it.usable }.mapNotNull { it.expires }.minOrNull()
+
+    /**
+     * Whether the keybox reaches STRONG with no usable EC key carrying the provisioning
+     * information extension: a remotely provisioned certificate always carries it, so its
+     * absence is out of the ordinary (the engine ranks such a keybox lower).
+     */
+    val lacksProvisioning: Boolean get() = strongCapable &&
+        keys.none { it.usable && it.algorithm.equals(ECDSA, ignoreCase = true) && (it.provisioning != null || it.factory) }
 
     companion object {
         /** The names of `KeyAlgorithm::name` of the keybox crate. */
@@ -400,6 +439,8 @@ data class InstallReport(
     val sha256: String,
     val changed: Boolean = false,
     val verdict: KeyboxVerdict? = null,
+    /** Where the keybox of `verdict` came from: of several offered together, the one chosen. */
+    val source: String? = null,
     /** The keys of the offered keybox that were not written, because others are usable. */
     val droppedKeys: Int = 0,
     /** Why the offered file was not installed, when the policy kept the installed keybox. */

@@ -43,6 +43,7 @@ import dev.nercone.replayintegrity.engine.InstalledFile
 import dev.nercone.replayintegrity.engine.KeyCategory
 import dev.nercone.replayintegrity.engine.KeyVerdict
 import dev.nercone.replayintegrity.engine.KeyboxVerdict
+import dev.nercone.replayintegrity.engine.ProvisioningInformation
 import dev.nercone.replayintegrity.engine.Module
 import dev.nercone.replayintegrity.engine.OutdatedKey
 import dev.nercone.replayintegrity.engine.OutdatedReason
@@ -185,8 +186,22 @@ object AttestationScreen {
             if (key.serial.isNotEmpty()) Widgets.Field(stringResource(R.string.key_serial), key.serial, monospace = true)
             key.root?.let { Widgets.Field(stringResource(R.string.key_root), it, monospace = true) }
             key.expires?.let { Widgets.Field(stringResource(R.string.key_expires), Labels.date(it)) }
+            key.issued?.let { Widgets.Field(stringResource(R.string.key_issued), Labels.date(it)) }
+            Widgets.Field(stringResource(R.string.key_provisioning), provisioning(key.provisioning))
             if (key.problems.isNotEmpty()) Widgets.Field(stringResource(R.string.key_problems), key.problems.map { Labels.problem(it) }.joinToString("\n"))
         }
+    }
+
+    /** What the provisioning information of a key says, one statement a line. */
+    @Composable
+    fun provisioning(information: ProvisioningInformation?): String {
+        if (information == null) return stringResource(R.string.key_provisioning_none)
+        return listOfNotNull(
+            information.manufacturer?.let { stringResource(R.string.key_provisioning_manufacturer, it) },
+            information.approval?.let { stringResource(R.string.key_provisioning_approval, it) },
+            information.patchDate?.let { stringResource(R.string.key_provisioning_patch, it) },
+            information.verifiedBootState?.let { stringResource(R.string.key_provisioning_boot, it) },
+        ).joinToString("\n").ifEmpty { "—" }
     }
 
     @Composable

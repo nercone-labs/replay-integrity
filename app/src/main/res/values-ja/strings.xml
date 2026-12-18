@@ -271,7 +271,7 @@
     <string name="keybox_format_base64">base64</string>
     <string name="keybox_format_gzip">gzip</string>
     <string name="keybox_format_zip">zip</string>
-    <string name="settings_keybox_sources_help">いずれかがインストールされるか維持されるまで、順に試します。インストール済みのもの以上に良いキーボックスだけをインストールします。取得元は、キーボックスを XML・base64・gzip・1 ファイルだけの zip のいずれかで配布できます。形式は「自動」のままにすれば判別します。自動で判別できない取得元にだけ形式を指定してください。壊れた XML を配布すると分かっている取得元にだけ寛容モードを有効にしてください。壊れた文書からキーを復元します。寛容モードが無効な取得元が壊れたキーボックスを配布した場合は、その取得元を飛ばします。</string>
+    <string name="settings_keybox_sources_help">すべての取得元のキーボックスをまとめてダウンロードして検証し、最も良いものをインストールします。使用可能な EC 鍵があること、承認済みで最新のセキュリティパッチのプロビジョニング情報、使用可能な鍵の数、新しさの順に比べます。インストール済みのもの以上に良い場合にだけ置き換えます。取得元は、1 つのキーボックスを XML・base64・gzip・1 ファイルだけの zip のいずれかで、またはキーボックスの一覧(keys.json)を配布できます。一覧からは、配布元が失効・期限切れ・破損と判定していないものを検証します。形式は「自動」のままにすれば判別します。自動で判別できない取得元にだけ形式を指定してください。壊れた XML を配布すると分かっている取得元にだけ寛容モードを有効にしてください。壊れた文書からキーを復元します。寛容モードが無効な取得元が壊れたキーボックスを配布した場合は、その取得元を飛ばします。</string>
     <string name="settings_fingerprint_url">フィンガープリントの URL</string>
     <string name="settings_sources_reset">既定の取得元に戻す</string>
     <string name="settings_sources_reset_help">AlwaysStrong と同じキーボックスとフィンガープリントの取得元です。</string>
@@ -446,5 +446,28 @@
     </plurals>
     <plurals name="refresh_every">
         <item quantity="other">%1$d 時間ごとに更新</item>
+    </plurals>
+    <string name="problem_malformed_provisioning">チェーンのプロビジョニング情報を読み取れません</string>
+    <string name="problem_lost_device">紛失が報告された端末向けにプロビジョニングされた鍵です</string>
+    <string name="key_issued">証明日</string>
+    <string name="key_provisioning">プロビジョニング情報</string>
+    <string name="key_provisioning_none">なし。リモートプロビジョニングされた鍵には必ず含まれるため、このキーボックスは低く評価されます。</string>
+    <string name="key_provisioning_manufacturer">メーカー: %1$s</string>
+    <string name="key_provisioning_approval">承認状況: %1$s</string>
+    <string name="key_provisioning_patch">プロビジョニング時のセキュリティパッチ: %1$s</string>
+    <string name="key_provisioning_boot">プロビジョニング時のブート状態: %1$s</string>
+    <string name="keybox_no_provisioning">使用可能ですが、プロビジョニング情報を持つ EC 鍵がありません(通常とは異なります)</string>
+    <string name="keybox_format_index">一覧(keys.json)</string>
+    <string name="check_licensing">アプリのライセンス</string>
+    <string name="licensing_ok">すべての適用先アプリが Google Play からインストールされているか、ライセンス済みと確認されています</string>
+    <string name="licensing_other_installer">Google Play 以外からインストール(%1$s)</string>
+    <string name="licensing_unknown_installer">Google Play 以外からインストール</string>
+    <string name="licensing_confirmed">ライセンス済みと確認済み</string>
+    <string name="licensing_dialog_title">%1$s のライセンス</string>
+    <string name="licensing_dialog_text">Play Integrity は現在、ライセンス認証されたソース(Google Play、または Google アカウントでログインした Aurora Store)からインストールしたアプリにだけ BASIC と STRONG を返します。Aurora Store の匿名セッションや APK など、それ以外の方法でインストールしたアプリは DEVICE だけになり、Replay Integrity が動いていないように見えます。そのようなアプリは Google Play から入れ直してください。自分の Google アカウントでインストールしたアプリはライセンス済みです。ライセンス済みにすると、警告しなくなります。</string>
+    <string name="licensing_mark">ライセンス済みにする</string>
+    <string name="licensing_unmark">再び警告する</string>
+    <plurals name="licensing_unconfirmed">
+        <item quantity="other">%1$d 個の適用先アプリが Google Play 以外からインストールされています: %2$s。Google アカウントで所有していない場合、BASIC と STRONG は通らず DEVICE だけになります。</item>
     </plurals>
 </resources>

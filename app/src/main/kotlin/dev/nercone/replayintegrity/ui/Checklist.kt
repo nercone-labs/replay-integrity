@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Shop
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.Warning
@@ -43,8 +44,8 @@ object Checklist {
     )
 
     @Composable
-    fun Content(status: StatusReport, settings: Settings.Values, navigator: ReplayApp.Navigator) {
-        val checks = checks(status, settings)
+    fun Content(status: StatusReport, settings: Settings.Values, apps: Map<String, InstalledApp>?, navigator: ReplayApp.Navigator) {
+        val checks = checks(status, settings, apps)
         Widgets.Section(stringResource(R.string.checklist_title)) {
             checks.forEachIndexed { index, check ->
                 Widgets.Item(
@@ -62,7 +63,7 @@ object Checklist {
 
     /** The checks, the failing ones first, so that what keeps STRONG away is seen without scrolling. */
     @Composable
-    fun checks(status: StatusReport, settings: Settings.Values): List<Check> = buildList {
+    fun checks(status: StatusReport, settings: Settings.Values, apps: Map<String, InstalledApp>? = null): List<Check> = buildList {
         Component.entries.forEach { component -> add(component(component, status.component(component))) }
         add(zygisk(status))
         add(keybox(status.keybox))
@@ -72,6 +73,7 @@ object Checklist {
         add(daemon(status))
         if (status.conflicts.isNotEmpty() || status.rootManagers.size > 1) add(conflicts(status))
         add(boot(status, settings))
+        Licensing.unlicensed(status.targets?.targets.orEmpty(), apps, settings.licensedPackages)?.let { add(licensing(it)) }
     }.sortedBy { if (it.level == Level.ERROR) 0 else 1 }
 
     @Composable
@@ -131,6 +133,7 @@ object Checklist {
             !keybox.strongCapable && keybox.revoked -> Level.ERROR to stringResource(R.string.keybox_revoked)
             !keybox.strongCapable -> Level.ERROR to pluralStringResource(R.plurals.keybox_weak, keybox.keys.size, keybox.usableKeys, keybox.keys.size)
             keybox.revoked -> Level.WARNING to stringResource(R.string.keybox_partly_revoked)
+            keybox.lacksProvisioning -> Level.WARNING to stringResource(R.string.keybox_no_provisioning)
             !keybox.revocationChecked -> Level.WARNING to stringResource(R.string.keybox_unchecked)
             else -> Level.OK to (keybox.expires?.let { stringResource(R.string.keybox_valid_until, Labels.date(it)) } ?: stringResource(R.string.keybox_valid))
         }
@@ -189,6 +192,16 @@ object Checklist {
             status.conflicts.forEach { add(stringResource(R.string.conflict_module, it.name ?: it.id, it.id)) }
         }
         return Check(Icons.Default.Warning, Level.ERROR, stringResource(R.string.check_conflicts), texts.joinToString("\n"), ReplayApp.Destination.ATTESTATION.takeIf { status.conflicts.isNotEmpty() })
+    }
+
+    /** Whether the targets may lack a license (`Licensing`), given the ones that may. */
+    @Composable
+    fun licensing(unlicensed: List<InstalledApp>): Check {
+        val (level, text) = when {
+            unlicensed.isEmpty() -> Level.OK to stringResource(R.string.licensing_ok)
+            else -> Level.WARNING to pluralStringResource(R.plurals.licensing_unconfirmed, unlicensed.size, unlicensed.size, unlicensed.joinToString(", ") { it.label })
+        }
+        return Check(Icons.Default.Shop, level, stringResource(R.string.check_licensing), text, ReplayApp.Destination.TARGETS)
     }
 
     @Composable

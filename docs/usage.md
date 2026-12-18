@@ -148,6 +148,21 @@ that excludes it.
 Changes to the rules take effect when they are applied: **Changes not applied yet** offers **Apply
 now** until then.
 
+### Licensing
+
+Play Integrity has been reported (from 2025 on, by microG and Aurora Store users) to give BASIC and
+STRONG only to an app that is licensed to your Google account: one installed from Google Play, or
+from Aurora Store signed in with your account. An app installed otherwise, such as from Aurora
+Store's anonymous session or as an APK, then gets DEVICE only, which looks as if Replay Integrity
+were not working. Google does not document this gate, so the app only warns.
+
+Android tells which app installed another, not with which account, so a target installed by
+anything but Google Play is shown with **Not installed from Google Play**, and the home screen's
+**App licensing** check warns of it. Reinstall such an app from Google Play, or, if you installed it
+with your own account (Aurora Store signed in, say), tap it and choose **Mark as licensed**: it is
+no longer warned of. **Warn again** takes the mark back. System apps and the Play stack are not
+checked.
+
 With **Add new apps at once** (Settings → Applying and boot), an application installed while the
 system runs is added to `target.txt` within seconds, with the settings applied last, and one removed
 is taken out. Without it, the list follows the installed applications at the next refresh or repair.
@@ -253,9 +268,13 @@ The protection and the **Outdated keys** settings; see "Protection" above.
 
 ### Sources
 
-- **Keybox sources**: tried in order until one installs a keybox or keeps the installed one. Tap
-  one to change its URL, its **Format** and **Recover a broken keybox (lenient)**, or to remove it;
-  **Add a keybox source** adds one at the end.
+- **Keybox sources**: every keybox of every source is downloaded at each refresh, and the best of
+  them is installed (see [How a keybox is installed](#how-a-keybox-is-installed)). The defaults are
+  the mirror's list of keyboxes (`https://evoker.qzz.io/keys.json`) and its current keybox
+  (`https://evoker.qzz.io/key`). Tap a source to change its URL, its **Format** and **Recover a
+  broken keybox (lenient)**, or to remove it; **Add a keybox source** adds one at the end. If you
+  kept the previous default (the mirror's keybox alone), the list is added to it when you update;
+  sources you changed are left as they are.
 - **Fingerprint URL**: where the `custom.pif.prop` is downloaded from.
 - **Use the default sources**: the keybox and fingerprint sources of AlwaysStrong.
 
@@ -314,23 +333,46 @@ found, **Credits** and **Source code**.
 
 ## How a keybox is installed
 
+At each refresh the app downloads the keybox of every source and, from a source that serves a list
+(**Format** **List (keys.json)**, or detected on **Auto**), up to eight keyboxes of the list that
+the mirror does not already mark as revoked, expired or broken. The engine checks every one of them
+against Google's status list and picks the best:
+
+1. one with a usable EC key (not revoked, not expired, from a Google root, whose private key
+   matches);
+2. then by the provisioning information Google writes into a remotely provisioned certificate (the
+   extension `1.3.6.1.4.1.11129.2.1.30`): a keybox that has it ranks above one that does not, an
+   approved one (`APPROVED`) above one without an approval, and a newer system patch level above an
+   older one;
+3. then by the number of usable keys;
+4. and among keyboxes that are alike in all of that, the one certified most recently.
+
+Only the best is then compared with the installed keybox. The mirror's own grades in the list only
+choose which keyboxes are downloaded; what is installed is decided by the engine's own check.
+
+The Attestation screen shows a key's provisioning information (manufacturer, approval, patch level)
+and when it was certified. The home screen warns when the installed keybox has a usable key without
+provisioning information, which is out of the ordinary for a remotely provisioned keybox (a factory
+keybox never has it and is not warned of).
+
 **Replace the keybox** (Settings → Refresh) decides when a downloaded keybox replaces the installed
 one:
 
 - **When needed** (the default): only when the installed keybox has no usable EC key, or will not
   have one at the end of the expiry margin: it is missing, revoked, untrusted or about to expire. A
-  working keybox is kept, so the keys made with it stay current, and the other sources are not
-  asked. Revocation is seen only with Google's certificate status list. The app downloads it at most
+  working keybox is kept, so the keys made with it stay current. Revocation is seen only with Google's certificate status list. The app downloads it at most
   once an hour, past Google's edge caches (which otherwise hand out a copy up to a day old); while
   it cannot be downloaded, a copy up to a week old is used. Without either, a revoked keybox is
   replaced only once it is about to expire.
 - **Whenever not worse**: whenever the downloaded keybox is not worse than the installed one, before
   the installed one can leak and be revoked. Every change outdates the keys made with the old one.
 
-In both, a downloaded keybox is installed only when it is at least as good as the installed one: it
-must have a usable EC key if the installed one has one, and then at least as many usable keys. A
-keybox that a mirror serves revoked, expired or untrusted is therefore kept out, and the next source
-is tried; the installed keybox stays, and this is not reported as a failure.
+In both, a downloaded keybox is installed only when it is at least as good as the installed one, in
+the order above: of two alike, an older one does not replace a newer one. With **When needed**, a keybox about to expire is
+also replaced by a usable one that ranks lower only by its provisioning, such as an older patch
+level, rather than being kept until it stops working. A keybox that a mirror serves revoked,
+expired or untrusted is therefore kept out; the installed keybox stays, and this is not reported as
+a failure.
 
 A keybox you import replaces the installed one even when it is weak, as long as its private keys
 match their certificates. It is always read strictly.
@@ -340,8 +382,9 @@ any nesting (base64 of a gzip, say). On **Auto**, the container is told apart wi
 leading bytes or, for base64, by its alphabet, so a container is never mistaken for a keybox or the
 reverse. A specific **Format** (XML, base64, gzip, zip) declares the outer container, for a source
 that Auto cannot make sense of; a further container inside is still detected. A download that is
-not the declared format, or that is no keybox once unpacked (an HTML error page, say), is a failure,
-and the next source is tried.
+not the declared format, or that is no keybox once unpacked (an HTML error page, say), is left out,
+and the keyboxes of the other sources are still considered. A refresh fails only when no source
+offered a keybox at all, or the engine could install none of them.
 
 What is written to `keybox.xml` is not the downloaded file but its keys, checked and written again
 as a well-formed keybox. When a keybox has usable keys, the others (revoked, untrusted, expired) are
@@ -350,8 +393,8 @@ left out, so that the keystore never uses them. The keybox it replaces is kept i
 
 Some mirrors serve keyboxes with broken markup (a missing quote, a watermark element), from which a
 keystore reads no key at all. **Recover a broken keybox (lenient)** recovers the keys from such a
-document; without it, a damaged keybox is a failure and the next source is tried. It is on only for
-the default mirror, which is known to need it, so the leniency is never extended to a source that
+document; without it, a damaged keybox is left out. It is on only for
+the default mirror's sources, which is known to need it, so the leniency is never extended to a source that
 did not ask for it. A `keybox.xml` with broken XML that another tool put there is written again with
 its recovered keys at the next repair or boot; the original is kept as the previous keybox.
 
@@ -419,8 +462,9 @@ nothing left.
 - **A stale key is kept**: the keystore could not delete it; the next repair tries again. The log
   of the repair says why.
 - **A download fails**: a source that is not HTTPS, that serves more than 1 MiB, or that serves
-  something other than a keybox is a failure, and the next source is tried. The problems of the last
-  refresh are listed under **Details** and in the outcome.
+  something other than a keybox is left out, and the keyboxes of the other sources are still
+  considered. The refresh fails only when no source offered a keybox, or none could be installed;
+  its problems are then listed under **Details** and in the outcome.
 - **No application can open files**: install or enable a file manager (Files) to import a keybox, a
   fingerprint or a module.
 - **The settings could not be read**: the app notifies you and uses the defaults. The stored

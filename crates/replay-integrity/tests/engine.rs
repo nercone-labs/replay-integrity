@@ -4,11 +4,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use attestation::ProvisioningInformation;
 use keybox::{KeyAlgorithm, KeyboxDocument};
 use replay_integrity::{
     ApplyMode, BootHook, BootReport, Conflicts, Declined, Engine, Files, Fingerprint, FingerprintProblem, KeyCategory, KeyProblem, KeyRemoval,
-    KeyRemovalSettings, KeyVerdict, KeyboxPolicy, KeyboxVerdict, KeystoreConfig, Layout, Log, LogLevel, Module, OutdatedReason, PackageWatcher, PatchDate,
-    PersistedKey, Settings, SpoofFlag, SpoofFlags, Target, TargetList, TargetMode, TargetScope, WatchReport,
+    KeyRemovalSettings, KeyVerdict, KeyboxCandidate, KeyboxPolicy, KeyboxVerdict, KeystoreConfig, Layout, Log, LogLevel, Module, OutdatedReason,
+    PackageWatcher, PatchDate, PersistedKey, ReplayError, Settings, SpoofFlag, SpoofFlags, Target, TargetList, TargetMode, TargetScope, WatchReport,
 };
 
 const TEST_KEYBOX: &str = include_str!("../../keybox/tests/fixtures/test-keybox.xml");
@@ -269,6 +270,61 @@ fn apply_completes_with_an_unreadable_installed_keybox() {
     assert_eq!(report.stale_keys_removed, 0);
     assert_eq!(fs::read_to_string(&keybox_path).unwrap(), unreadable);
     assert!(engine.status(None).unwrap().applied_at.is_some());
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn candidate(bytes: &[u8], source: &str, lenient: bool) -> KeyboxCandidate {
+    KeyboxCandidate { bytes: bytes.to_vec(), source: Some(source.to_string()), lenient }
+}
+
+#[test]
+fn of_several_keyboxes_the_installable_one_is_installed_with_its_source() {
+    let root = temporary_root();
+    let layout = Layout::new(&root);
+    let keybox_path = layout.tricky_store().join("keybox.xml");
+    let mut engine = Engine::new(layout.clone());
+    let candidates = vec![
+        candidate(b"not a keybox", "broken", true),
+        candidate(b"<AndroidAttestation></AndroidAttestation>", "empty", false),
+        candidate(TEST_KEYBOX.as_bytes(), "fixture", false),
+    ];
+    let report = engine.install_keyboxes(candidates, None, KeyboxPolicy::Replace).unwrap();
+    assert!(report.changed);
+    assert_eq!(report.source.as_deref(), Some("fixture"));
+    assert_eq!(key_material(&fs::read_to_string(&keybox_path).unwrap()), key_material(TEST_KEYBOX));
+    assert_eq!(engine.store.state(&mut engine.log).keybox.unwrap().source.as_deref(), Some("fixture"));
+    // The candidates left out are told in the log.
+    assert!(engine.log.lines.iter().any(|line| line.message.contains("broken")));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn of_keyboxes_alike_the_first_offered_is_chosen() {
+    let root = temporary_root();
+    let mut engine = Engine::new(Layout::new(&root));
+    let candidates = vec![candidate(TEST_KEYBOX.as_bytes(), "first", false), candidate(malformed_keybox().as_bytes(), "second", true)];
+    assert_eq!(engine.install_keyboxes(candidates, None, KeyboxPolicy::Replace).unwrap().source.as_deref(), Some("first"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn when_no_keybox_is_installable_every_reason_is_given_and_the_installed_one_kept() {
+    let root = temporary_root();
+    let layout = Layout::new(&root);
+    let keybox_path = layout.tricky_store().join("keybox.xml");
+    fs::write(&keybox_path, TEST_KEYBOX).unwrap();
+    let mut engine = Engine::new(layout.clone());
+    let candidates = vec![candidate(b"not a keybox", "broken", false), candidate(b"<AndroidAttestation></AndroidAttestation>", "empty", false)];
+    match engine.install_keyboxes(candidates, None, KeyboxPolicy::Replace) {
+        Err(ReplayError::Rejected(reasons)) => assert_eq!(reasons.len(), 2),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(engine.install_keyboxes(Vec::new(), None, KeyboxPolicy::Replace), Err(ReplayError::Rejected(_))));
+    // A single keybox fails with its own error, as `install_keybox` does.
+    let single = engine.install_keyboxes(vec![candidate(malformed_keybox().as_bytes(), "strict", false)], None, KeyboxPolicy::Replace).unwrap_err();
+    let direct = engine.install_keybox(malformed_keybox().as_bytes(), None, None, KeyboxPolicy::Replace, false).unwrap_err();
+    assert_eq!(single.kind(), direct.kind());
+    assert_eq!(fs::read_to_string(&keybox_path).unwrap(), TEST_KEYBOX);
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -1420,6 +1476,9 @@ fn verdict(keys: &[(KeyAlgorithm, bool)]) -> KeyboxVerdict {
             serial: "1".to_string(),
             root: None,
             expires: None,
+            issued: None,
+            provisioning: None,
+            factory: false,
             problems: if *usable { Vec::new() } else { vec![KeyProblem::KeyMismatch] },
         })
         .collect();
@@ -1445,6 +1504,43 @@ fn a_keybox_policy_keeps_the_installed_keybox_as_it_says() {
     assert_eq!(needed.declines(&usable, Some(&unusable), Some(&unusable)), None);
     // Without an installed keybox, any installable one is installed.
     assert_eq!(needed.declines(&unusable, None, None), None);
+}
+
+#[test]
+fn a_keybox_about_to_expire_is_replaced_by_a_usable_one_of_a_lower_rank() {
+    // The installed keybox was provisioned at a newer patch level, so it ranks higher than the
+    // offered one, but it expires within the margin; the usable offered one replaces it, instead
+    // of the device keeping it until it stops working.
+    let provisioned = |patch: u32, usable: bool| {
+        let mut verdict = verdict(&[(KeyAlgorithm::ECDSA, usable)]);
+        verdict.keys[0].provisioning = Some(ProvisioningInformation {
+            approval: Some(ProvisioningInformation::APPROVED.to_string()),
+            system_patch_level: Some(patch),
+            ..ProvisioningInformation::default()
+        });
+        verdict
+    };
+    let installed = provisioned(20261101, true);
+    let installed_later = provisioned(20261101, false);
+    let offered = provisioned(20260801, true);
+    assert!(!offered.may_replace(Some(&installed)), "the offered keybox ranks lower than the installed one now");
+    let needed = KeyboxPolicy::WhenNeeded { margin_seconds: 48 * 3600 };
+    assert_eq!(needed.declines(&offered, Some(&installed), Some(&installed_later)), None);
+    // Without downgrading, it stays out: the installed one is better now.
+    assert_eq!(KeyboxPolicy::NoDowngrade.declines(&offered, Some(&installed), None), Some(Declined::Worse));
+}
+
+#[test]
+fn a_keybox_of_the_same_rank_replaces_the_installed_one_only_when_it_is_not_older() {
+    let issued = |time: i64| {
+        let mut verdict = verdict(&[(KeyAlgorithm::ECDSA, true)]);
+        verdict.keys[0].issued = Some(time);
+        verdict
+    };
+    let (older, newer) = (issued(1_000), issued(2_000));
+    assert_eq!(KeyboxPolicy::NoDowngrade.declines(&newer, Some(&older), None), None);
+    assert_eq!(KeyboxPolicy::NoDowngrade.declines(&newer, Some(&newer), None), None);
+    assert_eq!(KeyboxPolicy::NoDowngrade.declines(&older, Some(&newer), None), Some(Declined::Worse));
 }
 
 #[test]

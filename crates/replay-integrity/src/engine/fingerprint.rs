@@ -44,7 +44,7 @@ impl Engine {
         if changed {
             self.log.info(format!("installed a fingerprint of {}", report.fingerprint.as_deref().unwrap_or("an unknown build")));
         }
-        Ok(InstallReport { sha256, changed, verdict: None, dropped_keys: 0, declined: None, fingerprint: Some(report) })
+        Ok(InstallReport { sha256, changed, verdict: None, source: None, dropped_keys: 0, declined: None, fingerprint: Some(report) })
     }
 
     /// The installed fingerprint (`Store::fingerprint`), if any.

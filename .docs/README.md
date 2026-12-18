@@ -9,9 +9,9 @@ states the contract of that crate.
 | --- | --- |
 | [architecture.md](architecture.md) | The problem it solves, the split into an application and an engine, the crates, the files on the device, what was taken from AlwaysStrong |
 | [keys.md](keys.md) | Persisted keys: why they go stale, how they are removed, the device's own keys, the security patch, the settings that trade safety against integrity |
-| [keyboxes.md](keyboxes.md) | Keyboxes as mirrors serve them, how one is judged, recovered, installed and repaired, and the parsing crates |
+| [keyboxes.md](keyboxes.md) | Keyboxes as mirrors serve them, how one is judged, recovered, chosen among several, installed and repaired, and the parsing crates |
 | [engine.md](engine.md) | The boot hook, the package watcher, locking, restarts, other users, how failures are handled |
-| [application.md](application.md) | The screens, the settings, downloads, background work |
+| [application.md](application.md) | The screens, the settings, downloads, the licensing gate, background work |
 | [shared-code.md](shared-code.md) | The code shared with TypeFace Droplet and how the copies are kept equal |
 | [build.md](build.md) | The build, dependencies, continuous integration and releases |
 

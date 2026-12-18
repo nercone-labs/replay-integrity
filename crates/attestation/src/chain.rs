@@ -2,7 +2,7 @@ use der::Time;
 use serde::Serialize;
 use x509::Certificate;
 
-use crate::{AttestationError, CertificateStatus, KeyDescription, StatusList, TrustAnchors};
+use crate::{AttestationError, CertificateStatus, KeyDescription, ProvisioningInformation, StatusList, TrustAnchors};
 
 /// A reason why a chain is not acceptable.
 // The discriminant field is `detail`, not `kind`: this enum is nested inside `replay`'s
@@ -41,15 +41,22 @@ impl Chain {
         self.certificates.last()
     }
 
-    /// Whether the validity periods of the chain must be checked. Google trusts factory keys
-    /// after their certificates expire: chains to the RSA root (`SERIALNUMBER=f92009e853b6b045`)
-    /// without the provisioning information extension. Every other chain, in particular one of
-    /// a remotely provisioned key, must be within its validity periods.
-    pub fn requires_validity(&self) -> bool {
+    /// Whether the chain holds a factory key: it ends in the RSA root
+    /// (`SERIALNUMBER=f92009e853b6b045`) and no certificate carries the provisioning information
+    /// extension. The root is recognised by its subject, which a forger could set, as any check
+    /// that does not verify signatures.
+    pub fn is_factory(&self) -> bool {
         let factory_root =
             self.root().and_then(|root| root.subject.attribute(&[2, 5, 4, 5])).is_some_and(|serial| serial == TrustAnchors::FACTORY_ROOT_SERIAL_NUMBER);
         let provisioned = self.certificates.iter().any(|certificate| certificate.extension(KeyDescription::PROVISIONING_INFORMATION).is_some());
-        !factory_root || provisioned
+        factory_root && !provisioned
+    }
+
+    /// Whether the validity periods of the chain must be checked. Google trusts factory keys
+    /// after their certificates expire (`is_factory`). Every other chain, in particular one of
+    /// a remotely provisioned key, must be within its validity periods.
+    pub fn requires_validity(&self) -> bool {
+        !self.is_factory()
     }
 
     /// Every problem of the chain at `now`. Without a status list, revocation is not checked.
@@ -99,6 +106,17 @@ impl Chain {
         for (index, certificate) in self.certificates.iter().enumerate().rev() {
             if let Some(extension) = certificate.extension(KeyDescription::EXTENSION) {
                 return Ok(Some((index, KeyDescription::parse(&extension.value)?)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The provisioning information extension nearest the root, with the index of its
+    /// certificate: the one the provisioning server issued. A chain of factory keys has none.
+    pub fn provisioning_information(&self) -> Result<Option<(usize, ProvisioningInformation)>, AttestationError> {
+        for (index, certificate) in self.certificates.iter().enumerate().rev() {
+            if let Some(extension) = certificate.extension(KeyDescription::PROVISIONING_INFORMATION) {
+                return Ok(Some((index, ProvisioningInformation::parse(&extension.value)?)));
             }
         }
         Ok(None)

@@ -42,6 +42,7 @@ fn a_factory_chain_does_not_expire_and_any_other_chain_does() {
         let chain = attestation::Chain::new(vec![root.clone()]);
         let factory = root.subject.attribute(&[2, 5, 4, 5]).as_deref() == Some(TrustAnchors::FACTORY_ROOT_SERIAL_NUMBER);
         assert_eq!(chain.requires_validity(), !factory);
+        assert_eq!(chain.is_factory(), factory);
         assert_eq!(chain.expires(), if factory { None } else { Some(root.not_after) });
     }
 }
@@ -113,4 +114,100 @@ fn a_software_security_level_is_not_hardware() {
     assert_eq!(SecurityLevel::from_value(1).unwrap(), SecurityLevel::TrustedEnvironment);
     assert!(SecurityLevel::from_value(9).is_err());
     assert_eq!(VerifiedBootState::from_value(3).unwrap(), VerifiedBootState::Failed);
+}
+
+mod provisioning {
+    //! The provisioning information extension, encoded here by hand from the CDDL schema of
+    //! source.android.com ("Provisioning information extension") and RFC 8949.
+
+    use attestation::{AttestationError, ProvisioningInformation};
+
+    fn hex(text: &str) -> Vec<u8> {
+        (0..text.len()).step_by(2).map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn every_documented_field_is_read() {
+        // {1: 4, 4: "TEE", 6: false, 7: 20260705, 8: "green"}
+        let information = ProvisioningInformation::parse(&hex("a50104046354454506f4071a013527610865677265656e")).unwrap();
+        assert_eq!(information.certificates_issued, Some(4));
+        assert_eq!(information.attested_entity.as_deref(), Some("TEE"));
+        assert_eq!(information.lost_device, Some(false));
+        assert_eq!(information.system_patch_level, Some(20260705));
+        assert_eq!(information.verified_boot_state.as_deref(), Some("green"));
+        assert_eq!(information.approval, None);
+        assert_eq!(information.is_approved(), None);
+    }
+
+    #[test]
+    fn the_optional_fields_may_be_missing_and_unknown_keys_are_ignored() {
+        // {1: 1, 4: "STRONG_BOX", 99: [1, 2]}: the map is unversioned and may gain fields.
+        let information = ProvisioningInformation::parse(&hex("a20101046a5354524f4e475f424f58")).unwrap();
+        assert_eq!(information.attested_entity.as_deref(), Some("STRONG_BOX"));
+        assert_eq!(information.system_patch_level, None);
+        let extended = ProvisioningInformation::parse(&hex("a3010104635445451863820102")).unwrap();
+        assert_eq!(extended.certificates_issued, Some(1));
+    }
+
+    #[test]
+    fn the_keys_seen_beyond_the_schema_are_read_when_they_have_the_seen_shape() {
+        // The value of a certificate Google issued: {1: 4, 3: "Xiaomi", 5: {1: "APPROVED",
+        // 2: "79a2…", 6: "PHONE"}, 7: 20261101, 8: "orange"}, without the required key 4.
+        let issued = hex(
+            "a5010403665869616f6d6905a30168415050524f56454402784037396132643566323634346434376532353962636361326365646466616639336165313265326534306435343065363565616263613962363535353530353836066550484f4e45071a013528ed08666f72616e6765",
+        );
+        let information = ProvisioningInformation::parse(&issued).unwrap();
+        assert_eq!(information.manufacturer.as_deref(), Some("Xiaomi"));
+        assert_eq!(information.approval.as_deref(), Some(ProvisioningInformation::APPROVED));
+        assert_eq!(information.is_approved(), Some(true));
+        assert_eq!(information.system_patch_level, Some(20261101));
+        assert_eq!(information.verified_boot_state.as_deref(), Some("orange"));
+        assert_eq!(information.attested_entity, None);
+        // Another shape of key 3 or 5 is not an error: their meaning is not documented.
+        let other = ProvisioningInformation::parse(&hex("a3010103010505")).unwrap();
+        assert_eq!((other.manufacturer, other.approval), (None, None));
+        let pending = ProvisioningInformation::parse(&hex("a105a1016750454e44494e47")).unwrap();
+        assert_eq!(pending.is_approved(), Some(false));
+    }
+
+    #[test]
+    fn a_documented_field_of_another_type_is_ignored() {
+        let ignored = [
+            "a1016131",         // certs_issued as text
+            "a10401",           // validated_attested_entity as an integer
+            "a10601",           // is_lost_device as an integer
+            "a107653230323630", // system_patch_level as text
+            "a1071a00030d41",   // system_patch_level 200001, not YYYYMMDD
+            "a1071a013529b9",   // system_patch_level 20261305: month 13
+            "a1071a013528ec",   // system_patch_level 20261100: day 0
+            "a108f5",           // vb_state as a boolean
+        ];
+        for encoding in ignored {
+            assert_eq!(ProvisioningInformation::parse(&hex(encoding)).unwrap(), ProvisioningInformation::default(), "{encoding}");
+        }
+        // certs_issued is an `int` in the schema, which includes negative integers.
+        assert_eq!(ProvisioningInformation::parse(&hex("a10120")).unwrap().certificates_issued, Some(-1));
+    }
+
+    #[test]
+    fn only_a_value_that_is_not_a_cbor_map_is_an_error() {
+        assert!(matches!(ProvisioningInformation::parse(&hex("8101")), Err(AttestationError::Structure(_))));
+        assert!(matches!(ProvisioningInformation::parse(&hex("a101")), Err(AttestationError::CBOR(_))));
+    }
+
+    #[test]
+    fn patch_levels_are_dates() {
+        assert_eq!(ProvisioningInformation::patch_level(20260101), Some(20260101));
+        assert_eq!(ProvisioningInformation::patch_level(20261231), Some(20261231));
+        assert_eq!(ProvisioningInformation::patch_level(202607), None);
+        assert_eq!(ProvisioningInformation::patch_level(20260732), None);
+        // Days that the month does not have.
+        assert_eq!(ProvisioningInformation::patch_level(20260231), None);
+        assert_eq!(ProvisioningInformation::patch_level(20260431), None);
+        assert_eq!(ProvisioningInformation::patch_level(20260229), None);
+        assert_eq!(ProvisioningInformation::patch_level(20280229), Some(20280229));
+        assert_eq!(ProvisioningInformation::patch_level(21000229), None);
+        assert_eq!(ProvisioningInformation::patch_level(20000229), Some(20000229));
+        assert_eq!(ProvisioningInformation::patch_level(u64::MAX), None);
+    }
 }

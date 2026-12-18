@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 der.workspace = true
+cbor.workspace = true
 x509.workspace = true
 serde.workspace = true
 serde_json.workspace = true

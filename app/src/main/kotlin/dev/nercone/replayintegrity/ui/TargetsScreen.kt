@@ -16,11 +16,14 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shop
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,7 +80,7 @@ object TargetsScreen {
                     }
                 }
             }
-            itemsIndexed(shown, key = { _, target -> target.packageName }) { index, target -> TargetItem(index, shown.size, target, state.apps, model) }
+            itemsIndexed(shown, key = { _, target -> target.packageName }) { index, target -> TargetItem(index, shown.size, target, state.apps, settings, model) }
         }
     }
 
@@ -140,10 +143,18 @@ object TargetsScreen {
         }
     }
 
+    /**
+     * One target. An application that Google Play did not install says so (`Licensing`), and
+     * opens a dialog that explains the licensing gate and lets the user confirm its license, or
+     * take the confirmation back.
+     */
     @Composable
-    fun TargetItem(index: Int, count: Int, target: Target, apps: Map<String, InstalledApp>?, model: AppViewModel) {
+    fun TargetItem(index: Int, count: Int, target: Target, apps: Map<String, InstalledApp>?, settings: Settings.Values, model: AppViewModel) {
         val app = apps?.get(target.packageName)
         val always = target.packageName in ALWAYS
+        val unlicensed = app != null && Licensing.mayBeUnlicensed(app, settings.licensedPackages)
+        val confirmed = app != null && target.packageName in settings.licensedPackages && Licensing.mayBeUnlicensed(app, emptyList())
+        var asking by rememberSaveable { mutableStateOf(false) }
         Widgets.Item(
             index, count,
             headline = app?.label ?: target.packageName,
@@ -152,13 +163,38 @@ object TargetsScreen {
                 Labels.targetMode(target.mode),
                 stringResource(R.string.target_system).takeIf { app?.system == true },
                 stringResource(R.string.target_not_installed).takeIf { apps != null && app == null },
+                installer(app).takeIf { unlicensed },
+                stringResource(R.string.licensing_confirmed).takeIf { confirmed },
             ).joinToString(" · "),
-            icon = if (always) Icons.Default.Lock else Icons.Default.Android,
+            icon = when {
+                always -> Icons.Default.Lock
+                unlicensed -> Icons.Default.Warning
+                else -> Icons.Default.Android
+            },
             trailing = if (always) {
                 null
             } else {
                 { IconButton(onClick = { model.exclude(target.packageName, true) }) { Icon(Icons.Default.Block, stringResource(R.string.target_exclude)) } }
             },
+            onClick = if (unlicensed || confirmed) ({ asking = true }) else null,
         )
+        if (asking && app != null) {
+            AlertDialog(
+                onDismissRequest = { asking = false },
+                title = { Text(stringResource(R.string.licensing_dialog_title, app.label)) },
+                text = { Text(stringResource(R.string.licensing_dialog_text)) },
+                confirmButton = {
+                    TextButton(onClick = { model.setLicensed(app.packageName, !confirmed); asking = false }) {
+                        Text(stringResource(if (confirmed) R.string.licensing_unmark else R.string.licensing_mark))
+                    }
+                },
+                dismissButton = { TextButton(onClick = { asking = false }) { Text(stringResource(R.string.cancel)) } },
+            )
+        }
     }
+
+    /** Which application installed `app`, when Google Play did not. */
+    @Composable
+    fun installer(app: InstalledApp?): String =
+        app?.installer?.let { stringResource(R.string.licensing_other_installer, it) } ?: stringResource(R.string.licensing_unknown_installer)
 }

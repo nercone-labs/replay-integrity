@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/der", "crates/x509", "crates/attestation", "crates/keybox", "crates/prop", "crates/android", "crates/replay-integrity"]
+members = ["crates/der", "crates/cbor", "crates/x509", "crates/attestation", "crates/keybox", "crates/prop", "crates/android", "crates/replay-integrity"]
 
 [workspace.package]
 version = "3.0.0"
@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 der = { path = "crates/der" }
+cbor = { path = "crates/cbor" }
 x509 = { path = "crates/x509" }
 attestation = { path = "crates/attestation" }
 keybox = { path = "crates/keybox" }

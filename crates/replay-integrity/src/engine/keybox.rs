@@ -15,10 +15,13 @@ pub enum KeyboxPolicy {
     /// a working one of the same rank, before that one can leak and be revoked; every change of
     /// the keybox outdates the keys attested with the old one.
     NoDowngrade,
-    /// Like `NoDowngrade`, and only when the installed keybox will not have a usable EC key
-    /// `margin_seconds` from now: it is missing, revoked, untrusted, or expires within the
-    /// margin. A working keybox is kept, so the keys attested with it stay current. A revocation
-    /// is seen only with the certificate status list.
+    /// Only when the installed keybox will not have a usable EC key `margin_seconds` from now:
+    /// it is missing, revoked, untrusted, or expires within the margin. A working keybox is kept,
+    /// so the keys attested with it stay current. A revocation is seen only with the certificate
+    /// status list. The offered keybox must then rank at least as high as the installed one
+    /// (as with `NoDowngrade`), or higher than the installed one will at the end of the margin:
+    /// a keybox about to expire is replaced by a usable one even when it was provisioned with an
+    /// older patch level, instead of being kept until it expires.
     WhenNeeded { margin_seconds: i64 },
 }
 
@@ -31,7 +34,10 @@ impl KeyboxPolicy {
         match self {
             KeyboxPolicy::Replace => None,
             KeyboxPolicy::WhenNeeded { .. } if installed_later.is_some_and(|later| later.has_usable(KeyAlgorithm::ECDSA)) => Some(Declined::NotNeeded),
-            KeyboxPolicy::NoDowngrade | KeyboxPolicy::WhenNeeded { .. } if !offered.may_replace(installed) => Some(Declined::Worse),
+            KeyboxPolicy::NoDowngrade if !offered.may_replace(installed) => Some(Declined::Worse),
+            KeyboxPolicy::WhenNeeded { .. } if !offered.may_replace(installed) && !installed_later.is_some_and(|later| offered.rank() > later.rank()) => {
+                Some(Declined::Worse)
+            }
             KeyboxPolicy::NoDowngrade | KeyboxPolicy::WhenNeeded { .. } => None,
         }
     }
@@ -44,6 +50,15 @@ impl KeyboxPolicy {
             KeyboxPolicy::Replace | KeyboxPolicy::NoDowngrade => None,
         }
     }
+}
+
+/// A keybox offered to `Engine::install_keyboxes`: its text, where it came from, and whether it
+/// is read leniently (`Engine::read_keybox`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyboxCandidate {
+    pub bytes: Vec<u8>,
+    pub source: Option<String>,
+    pub lenient: bool,
 }
 
 /// Why `install_keybox` kept the installed keybox instead of the offered one.
@@ -117,16 +132,72 @@ impl Engine {
         policy: KeyboxPolicy,
         lenient: bool,
     ) -> Result<InstallReport, ReplayError> {
+        self.install_keyboxes(vec![KeyboxCandidate { bytes: bytes.to_vec(), source, lenient }], status_json, policy)
+    }
+
+    /// Installs the best of several keyboxes offered together, as `install_keybox` installs one.
+    /// Every candidate is read and judged; one that cannot be read or is not installable is left
+    /// out with a warning, and the best of the rest is chosen (`KeyboxVerdict::is_better_than`:
+    /// the highest rank, then the latest certified, then the first offered). The chosen keybox
+    /// alone then meets the installed one under `policy`, so the installed keybox is replaced only
+    /// when the best that every source offers may replace it.
+    ///
+    /// When no candidate is installable, a single candidate fails with its own error, and
+    /// several with every reason.
+    pub fn install_keyboxes(
+        &mut self,
+        candidates: Vec<KeyboxCandidate>,
+        status_json: Option<&str>,
+        policy: KeyboxPolicy,
+    ) -> Result<InstallReport, ReplayError> {
         // Held against a concurrent `apply`, whose repair of a malformed keybox would otherwise
         // write the old keys over the one installed here.
         let lock = self.store.lock_apply()?;
-        let document = Engine::read_keybox(bytes, lenient)?;
         let status = self.status_list(status_json);
         let verifier = Verifier::new(status.as_ref());
         let clock = self.clock();
-        let verdict = verifier.judge(&document, clock);
-        if !verdict.is_installable() {
-            return Err(ReplayError::Rejected(vec!["the keybox has no key whose private key matches its certificate".to_string()]));
+        let count = candidates.len();
+        let mut failures: Vec<ReplayError> = Vec::new();
+        let mut best: Option<(KeyboxDocument, KeyboxVerdict, Option<String>)> = None;
+        for candidate in candidates {
+            let name = candidate.source.clone().unwrap_or_else(|| "a keybox".to_string());
+            let document = match Engine::read_keybox(&candidate.bytes, candidate.lenient) {
+                Ok(document) => document,
+                Err(error) => {
+                    self.log.warning(format!("{name} cannot be read: {error}"));
+                    failures.push(error);
+                    continue;
+                }
+            };
+            let verdict = verifier.judge(&document, clock);
+            if !verdict.is_installable() {
+                self.log.warning(format!("{name} has no key whose private key matches its certificate"));
+                failures.push(ReplayError::Rejected(vec!["the keybox has no key whose private key matches its certificate".to_string()]));
+                continue;
+            }
+            if best.as_ref().is_none_or(|(_, chosen, _)| verdict.is_better_than(chosen)) {
+                best = Some((document, verdict, candidate.source));
+            }
+        }
+        let Some((document, verdict, source)) = best else {
+            if count == 1
+                && let Some(error) = failures.pop()
+            {
+                return Err(error);
+            }
+            let mut reasons: Vec<String> = failures.iter().map(ToString::to_string).collect();
+            if reasons.is_empty() {
+                reasons.push("no keybox was offered".to_string());
+            }
+            return Err(ReplayError::Rejected(reasons));
+        };
+        if count > 1 {
+            self.log.info(format!(
+                "chose {} of {count} offered keyboxes: {} of {} key(s) usable",
+                source.as_deref().unwrap_or("a keybox"),
+                verdict.usable_keys(),
+                verdict.keys.len()
+            ));
         }
         if let Some(defect) = &verdict.defect {
             self.log.warning(format!("the keybox is not well-formed ({defect}); its keys were recovered and are written as a well-formed keybox"));
@@ -151,7 +222,7 @@ impl Engine {
             }
             if declined.is_some() {
                 let sha256 = current.as_deref().map(Files::sha256).unwrap_or_default();
-                return Ok(InstallReport { sha256, changed: false, verdict: Some(verdict), dropped_keys: 0, declined, fingerprint: None });
+                return Ok(InstallReport { sha256, changed: false, verdict: Some(verdict), source, dropped_keys: 0, declined, fingerprint: None });
             }
         }
         let indices = verdict.keys_to_write();
@@ -174,10 +245,10 @@ impl Engine {
             // keybox it writes again. A missing record, or one of another file, is written.
             let kept = !changed && state.keybox.as_ref().is_some_and(|installed| installed.sha256 == sha256);
             if !kept {
-                state.keybox = Some(InstalledFile { sha256: sha256.clone(), source, installed_at: Log::now() });
+                state.keybox = Some(InstalledFile { sha256: sha256.clone(), source: source.clone(), installed_at: Log::now() });
             }
         })?;
-        Ok(InstallReport { sha256, changed, verdict: Some(verdict), dropped_keys, declined: None, fingerprint: None })
+        Ok(InstallReport { sha256, changed, verdict: Some(verdict), source, dropped_keys, declined: None, fingerprint: None })
     }
 
     /// Writes the installed keybox again as a well-formed keybox when it is not well-formed XML

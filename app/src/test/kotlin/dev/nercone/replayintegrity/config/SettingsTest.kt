@@ -65,6 +65,32 @@ class SettingsTest {
     }
 
     @Test
+    fun theOldDefaultSourcesGainTheMirrorsList() {
+        // Sources left as the old default, in a document of an earlier version (without
+        // `keyboxDefaults`), become the new one, which adds the mirror's list.
+        val old = """{"keyboxSources":[{"url":"${Downloader.DEFAULT_KEYBOX_URL}","lenient":true}]}"""
+        assertEquals(Downloader.LEGACY_DEFAULT_KEYBOX_SOURCES, json.decodeFromString(Settings.Values.serializer(), old).keyboxSources)
+        val migrated = Settings.decode(old)
+        assertEquals(Downloader.DEFAULT_KEYBOX_SOURCES, migrated.keyboxSources)
+        // Once: a user who then removes the list keeps it removed.
+        val removed = migrated.copy(keyboxSources = Downloader.LEGACY_DEFAULT_KEYBOX_SOURCES)
+        assertEquals(Downloader.LEGACY_DEFAULT_KEYBOX_SOURCES, Settings.decode(json.encodeToString(Settings.Values.serializer(), removed)).keyboxSources)
+        // Sources the user changed stay as they are, also when they include the old default.
+        val own = listOf(KeyboxSource(Downloader.DEFAULT_KEYBOX_URL, lenient = true), KeyboxSource("https://mirror.example/key"))
+        assertEquals(own, Settings.decode(json.encodeToString(Settings.Values.serializer(), Settings.Values(keyboxSources = own))).keyboxSources)
+        val strict = listOf(KeyboxSource(Downloader.DEFAULT_KEYBOX_URL, lenient = false))
+        assertEquals(strict, Settings.decode(json.encodeToString(Settings.Values.serializer(), Settings.Values(keyboxSources = strict))).keyboxSources)
+    }
+
+    @Test
+    fun licensedPackagesRoundTripAndDefaultToNone() {
+        assertEquals(emptyList<String>(), Settings.Values().licensedPackages)
+        assertEquals(emptyList<String>(), Settings.decode("""{"refreshHours":3}""").licensedPackages)
+        val values = Settings.Values(licensedPackages = listOf("com.game"))
+        assertEquals(values, Settings.decode(json.encodeToString(Settings.Values.serializer(), values)))
+    }
+
+    @Test
     fun aModeChosenForEveryTargetBeforeKeepsApplyingToThePlayStack() {
         assertEquals(TargetMode.PATCH, Settings.decode("""{"targetMode":"patch"}""").playTargetMode)
         assertEquals(TargetMode.GENERATE, Settings.decode("""{"targetMode":"auto"}""").playTargetMode)
@@ -96,8 +122,14 @@ class SettingsTest {
         assertTrue("a user source can be lenient", values.keyboxSources[0].lenient)
         assertEquals("and can declare a format", KeyboxFormat.BASE64, values.keyboxSources[0].format)
         assertTrue("the default mirror's URL is not special-cased", !values.keyboxSources[1].lenient)
-        // A fresh install seeds the default mirror, lenient, format detected on its own.
-        assertEquals(listOf(KeyboxSource(Downloader.DEFAULT_KEYBOX_URL, lenient = true, format = KeyboxFormat.AUTO)), Settings.Values().keyboxSources)
+        // A fresh install seeds the default mirror's list and its single keybox, both lenient.
+        assertEquals(
+            listOf(
+                KeyboxSource(Downloader.DEFAULT_KEYBOX_INDEX_URL, lenient = true, format = KeyboxFormat.INDEX),
+                KeyboxSource(Downloader.DEFAULT_KEYBOX_URL, lenient = true, format = KeyboxFormat.AUTO),
+            ),
+            Settings.Values().keyboxSources,
+        )
         // The old URL fields migrate to sources whose format is detected on its own.
         assertEquals(KeyboxFormat.AUTO, Settings.decode("""{"keyboxUrl":"https://mirror.example/key"}""").keyboxSources[0].format)
     }
