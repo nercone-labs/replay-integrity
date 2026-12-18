@@ -99,8 +99,8 @@ android {
         applicationId = "dev.nercone.replayintegrity"
         minSdk = 33
         targetSdk = 37
-        versionCode = 30100
-        versionName = "3.1.0"
+        versionCode = 40000
+        versionName = "4.0.0"
     }
 
     buildTypes {
