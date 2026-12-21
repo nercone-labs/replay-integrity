@@ -47,7 +47,6 @@ jobs:
       contents: write
     uses: nercone-dev/workflows/.github/workflows/release.yml@main
     with:
-      build: true
       version: true
       version-files: Cargo.toml app/build.gradle.kts
       build-android: true
