@@ -1,9 +1,9 @@
 name: Release
 
-# Runs for a vX.Y.Z tag that is pushed or a release that is published: the
-# tests of test.yml, then nercone-dev/workflows' release, which writes the
-# version into Cargo.toml and app/build.gradle.kts, builds and signs the APK,
-# and attaches it to the GitHub release.
+# Runs for a vX.Y.Z tag that is pushed or a release that is published: the Build, which writes
+# the version into Cargo.toml and app/build.gradle.kts and builds the APK, the tests of
+# test.yml, then nercone-dev/workflows' release, which signs the APK, commits the version, and
+# attaches the APK to the GitHub release.
 
 on:
   push:
@@ -19,21 +19,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Before the tests: a run that another run handles (the push of a tag whose
-  # release is published) or a prerelease skips the tests and the release.
-  plan:
-    name: Plan
-    runs-on: ubuntu-latest
-    outputs:
-      skip: ${{ steps.release.outputs.skip }}
-    steps:
-      - id: release
-        uses: nercone-dev/workflows/actions/release@main
+  # Everything this run tests and releases, with the version of the tag written into it
+  # (nercone-dev/workflows, docs/build.md). Its output skip is "true" when another run handles
+  # the release (the push of a tag whose release is published), or it is a prerelease.
+  build:
+    name: Build
+    uses: nercone-dev/workflows/.github/workflows/build.yml@main
+    with:
+      version-files: Cargo.toml app/build.gradle.kts
+      build-rust: true
+      build-android: true
+      android-ndk: 30.0.16248370
 
   test:
     name: Test
-    needs: plan
-    if: needs.plan.outputs.skip != 'true'
+    needs: build
+    if: needs.build.outputs.skip != 'true'
     # What test.yml's test job asks for (security-events: write is for CodeQL).
     permissions:
       contents: read
@@ -42,15 +43,13 @@ jobs:
 
   release:
     name: Release
-    needs: test
+    needs: [build, test]
     permissions:
       contents: write
     uses: nercone-dev/workflows/.github/workflows/release.yml@main
     with:
       version: true
-      version-files: Cargo.toml app/build.gradle.kts
-      build-android: true
-      android-ndk: 30.0.16248370
+      sign-android: true
       package: true
       release-files: android/*.apk
     secrets:

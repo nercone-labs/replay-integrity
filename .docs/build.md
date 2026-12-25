@@ -147,9 +147,9 @@ The workflows call the shared workflows of
 applications of nercone-labs. `test.yml` runs on every push to `main`, every pull request, by hand,
 and from `release.yml`:
 
-- **Build** prepares the toolchains, the NDK and the caches on Linux first. It makes the tests faster
-  and does not gate them; macOS is left out, because its runners are scarce.
-- **Test** runs `cargo fmt`, `cargo clippy` with warnings denied and `cargo test` over the workspace;
+- **Build** compiles the workspace with its tests, and the Android application, on Linux. In a run of
+  `release.yml` that workflow's Build does it instead.
+- **Test** works on what the Build made. It runs `cargo fmt`, `cargo clippy` with warnings denied and `cargo test` over the workspace;
   the Android build and unit tests (`:app:testDebugUnitTest :app:assembleRelease`); cargo-deny as
   `deny.toml` sets it; OSV-Scanner over the repository, which reads `Cargo.lock` and
   `gradle/verification-metadata.xml`; and CodeQL for the workflows and Rust (`test-codeql`), with the
@@ -163,14 +163,15 @@ in nercone-dev/workflows' `.docs/design.md`.
 
 `release.yml` runs for a tag `v*` that is pushed or a GitHub release that is published:
 
-1. **Plan** decides whether this run releases: a run that another run handles (the push of a tag
-   whose release is published) and a prerelease skip the tests and the release, and a tag that is
-   not `vMAJOR.MINOR.PATCH` is refused.
-2. **Test** runs `test.yml`.
-3. **Release** writes the version into `Cargo.toml` and `app/build.gradle.kts` (`versionName`, and
-   `versionCode` as `MAJOR * 10000 + MINOR * 100 + PATCH`, so MINOR and PATCH stay below 100),
-   commits it to the default branch and moves the tag onto that commit; builds the release APK; signs
-   it with `apksigner`; and attaches it with `SHA256SUMS` to the release.
+1. **Build** decides whether this run releases: for a run that another run handles (the push of a tag
+   whose release is published) and for a prerelease it builds nothing, and the tests and the release
+   are skipped; a tag that is not `vMAJOR.MINOR.PATCH` is refused. Otherwise it writes the version
+   into `Cargo.toml` and `app/build.gradle.kts` (`versionName`, and `versionCode` as
+   `MAJOR * 10000 + MINOR * 100 + PATCH`, so MINOR and PATCH stay below 100) and builds from that,
+   the release APK included.
+2. **Test** runs `test.yml` on that Build.
+3. **Release** signs the APK with `apksigner`, commits the version to the default branch and moves the
+   tag onto that commit, and attaches the APK with `SHA256SUMS` to the release.
 
 The signing key comes from the secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` and
 `ANDROID_KEY_PASSWORD` and the repository variable `ANDROID_KEY_ALIAS`. Without the keystore the
