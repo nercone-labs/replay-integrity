@@ -21,7 +21,7 @@ android = { path = "crates/android" }
 archive = { path = "crates/archive" }
 https = { path = "crates/https" }
 base64 = { version = "0.23", default-features = false, features = ["std"] }
-quick-xml = "0.42"
+quick-xml = "0.43"
 rustix = { version = "1.1", default-features = false, features = ["std", "fs", "process", "thread"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
